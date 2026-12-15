@@ -3,10 +3,10 @@
 > **每 N 步自动停下来汇报一次进度，说完立刻继续。**
 > 不占额外回合、不等你回复、不生成文档 —— 就几行对话正文。
 
-[![v0.5.0](https://img.shields.io/badge/release-v0.5.0-2ea44f)](https://github.com/cxv117793-blip/dsh-step-pause/releases/latest)
-[![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.2.1--rc.2-4d6bfe)](https://github.com/cxv117793-blip/dsh-step-pause#兼容性)
+[![v0.6.0](https://img.shields.io/badge/release-v0.6.0-2ea44f)](https://github.com/cxv117793-blip/dsh-step-pause/releases/latest)
+[![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-4d6bfe)](https://github.com/cxv117793-blip/dsh-step-pause#兼容性)
 [![node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-339933)](https://github.com/cxv117793-blip/dsh-step-pause#兼容性)
-[![tests](https://img.shields.io/badge/tests-44%20groups%20green-brightgreen)](https://github.com/cxv117793-blip/dsh-step-pause#开发)
+[![tests](https://img.shields.io/badge/tests-48%20groups%20%2B%2017%20checks%20green-brightgreen)](https://github.com/cxv117793-blip/dsh-step-pause#开发)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **中文** ｜ [English summary](#english-summary)
@@ -64,7 +64,7 @@ dsh plugin --profile <你的profile> add file:<这个仓库的绝对路径>
 https://github.com/cxv117793-blip/dsh-step-pause/releases/latest/download/dsh-step-pause.tgz
 
 # 带版本号（钉死到某个版本时用）
-https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.5.0/dsh-step-pause-0.5.0.tgz
+https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.6.0/dsh-step-pause-0.6.0.tgz
 ```
 
 > 桌面版的安装框支持「npm 包、Git 仓库和本地目录」，把上面这条 URL 粘进去即可。
@@ -118,7 +118,7 @@ https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.5.0/dsh-st
 | `enabled` | `true` | 总开关。关掉后插件仍然加载，但不再汇报 |
 | `everyNSteps` | `20` | 每多少步汇报一次（按轮次内的步骤计，实际生效 2–500；写 1 会被夹成 2）。**默认 20 的由来见下文「默认值是怎么定的」** |
 | `maxReportsPerTurn` | `0` | 每轮最多汇报几次；`0` 表示不限制（兜底防失控轮次刷屏，上限 1000） |
-| `prompt` | 见下 | 注入的提示词，支持 `{{step}}` `{{every}}` `{{turn}}` |
+| `prompt` | 见下 | 注入的提示词，支持 `{{step}}` `{{every}}` `{{turn}}` `{{initialGoal}}` `{{currentGoal}}` |
 | `showPromptInChat` | `false` | 是否在对话里显示这段提示词原文。默认隐藏，只留你的进度小结；不影响模型收到指令 |
 | `mainAgentOnly` | `true` | 只在主智能体里汇报，子智能体一律不汇报。默认开：避免并行子任务各报一份 |
 | `autoResume` | `true` | 汇报完这一轮就此结束时，在回合关闭前塞一条续跑提示把它拉回来（见下） |
@@ -139,23 +139,29 @@ https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.5.0/dsh-st
 默认提示词：
 
 ```text
-[自动 · 分步暂停 · 第 {{step}} 步（每 {{every}} 步一次）]
-这是插件插入的一次性检查点：只在**这一条回复**里写一次进度小结，写完立刻继续干活。
-后面的步骤不要再重复汇报，也不要维护、推算或标注步数。
-
-这一条回复里写清四件事（合计 10 行以内）：
-1. 正在做什么：当前任务与所处阶段
-2. 已完成什么：本轮做完的 2-4 件具体事
-3. 接下来做什么：下一步要动的那个动作
-4. 卡点：需要我决策或补充信息的地方（没有就写「无」）
-
-硬性写法：
-- 直接写在回复正文里，不要新建或修改任何文档/计划文件；
-- 这一条回复必须以一次真实的工具调用结束（读文件、跑命令、调子智能体等）。
-  没有工具调用的回复会让这一轮就此结束；
-- 不要给这段小结加「进度（第 N 步）」这类系列标题，它只是一次插话，不是固定格式；
-- 只有原任务确实已经全部做完时，才允许纯文字收尾，并明确写「任务已完成」。
+[自动 · 分步暂停 · 第 {{step}} 步／每 {{every}} 步]
+一次性检查点：本条回复用 ≤8 行小结进度，写完立刻继续；后续步骤不再汇报。
+在做｜当前动作与阶段
+已做｜本轮 2–3 件具体结果
+下一步｜紧接着要做的动作
+卡点｜需我决定的事，没有写「无」
+目标核对｜初始「{{initialGoal}}」；当前长期「{{currentGoal}}」。一致写「一致」；不一致用一句说明：用户改向照办，自己偏航立即拉回。
+写法：只写正文，不新建或改文档、不加标题、不维护或推算步数；本条回复须以真实工具调用收尾；只有任务确实全部做完，才可纯文字结论并写「任务已完成」。
 ```
+
+**v0.6.0 的变化（提示词 v3）**
+
+- **更省**：模板从 414 字压到 291 字（−29.7%），去掉重复叮嘱与空行，五个字段用「名称｜要求」一行一个。
+- **更清晰**：先说什么（一次性检查点 + 输出字段），再说什么不能做（写法约束）；「≤8 行」放在开头最显眼处。
+- **更全面**：新增第五个字段「目标核对」，用两个**只读**占位符把目标并排给模型看——
+  - `{{initialGoal}}`：会话的初始长期目标。优先取 DSH 结构化 goal（`goal/change` 事件）里首个非清除目标；没有登记时取最早一条真正来自人类的消息（跳过 `runtime-context` / `skill-catalog` 等上下文与本插件自己的注入）。
+  - `{{currentGoal}}`：当前长期目标。取最近一次非清除的结构化 goal；没有登记（或已被清除）时显示「同初始」。
+  - 最长各 60 字，超出截断加省略号；换行压成单行。读不到会话历史时回落到「未记录 / 同初始」，**绝不抛错、不新增模型调用、不写任何文件**。
+  - **只提醒、不拦截**：插件不会读取后修改会话，也不判断模型有没有汇报；它把「初始目标 vs 当前长期目标」放进每 N 步与续跑的提示里，并写明「一致写一致；不一致用一句说明：用户改向照办，自己偏航立即拉回」——把用户有意改向与自己跑偏区分开，正是防目标漂移的关键。
+  - **不拿最近一条人类消息当当前目标**：真实日志里那是「继续」「重启完了」这类短确认或临时 Bug 报告，当长期目标会误导模型。
+- **续跑提示同步**：仍不可配置；模板 148 字（旧 147 字，结构更紧、信息更多），带同一对目标锚点，签名 `[自动 · 分步暂停 · 续跑检查]` 不变（真实日志统计脚本靠它识别）。
+- **实测字数**（含两个占位符渲染后）：无结构化 goal 时约 256–311 字；两个 60 字目标时 368 字——任何情况下都短于 v0.5.x 的 414 字模板。
+- 旧的 `{{step}} {{every}} {{turn}}` 占位符与自定义 `prompt` 的存量配置行为完全兼容（不使用新占位符时不读会话历史，零额外开销）。
 
 ## 工作原理
 
@@ -368,7 +374,7 @@ node test/verify-autoresume-real.mjs   # 「说完就停」比例与续跑触发
 
 ## 兼容性
 
-- DSH `0.2.0-rc.2` 与 `0.2.1-rc.2` 上实测可用（`dsh.compatibility.dshReleases` 声明）；
+- DSH `0.2.0-rc.2` / `0.2.1-rc.2` 上实测可用；`0.3.0-rc.2` 已按其真实循环与注册表源码逐条核对（`dsh.compatibility.dshReleases` 声明三者）；
 - Node `^22.19.0 || >=24.0.0`；
 - 主机侧唯一依赖是 `@deepseek-ai/schemastery`（peer，由宿主解析）；
 - 浏览器半边只 `require('react')`，**不依赖** `@deepseek-ai/dsh-client-ui-primitives`（该包不随 SDK 发布）。
@@ -433,7 +439,7 @@ billion-context: import failed: client-modules: could not load "billion-context"
   会进上下文窗口、会被 `dsh-context` 之类压缩、会跟着"导出会话"一起出去、重开应用恢复会话时它还在；
 - 它的 `role` 是 `user`，所以模型可能把它**读成用户新下达的指令**。你的原始任务里如果有强约束
   （"只输出代码不要解释"、"严格 JSON"、"不要中途提问"），这条进度请求在当步会**压过**那个约束；
-- 它**每一次都花 token**（默认提示词约 150–200 token / 次）。N=5 跑 100 步 ≈ 20 次注入。
+- 它**每一次都花 token**（v0.6.0 把默认模板从 414 字压到 291 字，按国内模型粗估约 100 输出/输入 token 上下一次；真实开销以下文「成本」节的实测为准）。N=5 跑 100 步 ≈ 20 次注入。
 
 **缓解**：把 `everyNSteps` 调大（默认 20，不急就 30–50）；用 `maxReportsPerTurn` 限死每轮次数；
 在 `prompt` 里把它写成"汇报完立刻回到原任务，原任务里的一切格式约束仍然有效"，能明显降低劫持概率。
@@ -461,14 +467,17 @@ billion-context: import failed: client-modules: could not load "billion-context"
    但它属于你自己会话的主智能体。本机 226 个真实会话日志验证过：111 个真子智能体
    全部满足前两个字段之一，3 个 fork 会话则是 `origin=undefined` / `delegationDepth=0`，
    按 `parentSession` 兜底会把它们误判成子智能体、导致分叉会话里永远不再汇报。
-2. **运行时归属**（`AgentRegistry.roots()`）——header 读不到或没写全时靠它兜底。
-   官方文档原话是「持久化的会话谱系不影响这个运行时关系，所以被恢复的 fork 仍可能是
-   root」，所以它和上面那条 fork 判据不冲突：在 roots 里的必是主智能体，不在的必是子智能体。
+2. **运行时深度**（`agent.options.subagentDepth > 0`）——DSH 0.3.x 起 `dsh-subagent`
+   把子智能体深度写在运行时选项上（`delegationDepthOf(agent) = max(header.delegationDepth ?? 0, options.subagentDepth ?? 0)`），
+   header 读不到或没写全时靠它兜底（v0.5.1 补上）。
+3. **运行时归属**（`AgentRegistry.roots()`，仅当宿主提供该方法时）——旧版 `dsh-agent`
+   的注册表里并没有 `roots()`（0.3.0-rc.2 只有 `get`/`list`），这道兜底在真实宿主上
+   一直没生效过，保留只是为了兼容提供了 roots 的旧 API 或测试替身。
 
-这是 **v0.3.0 补上的泄漏面**：v0.2.1 在 header 缺失时保守回退为「主智能体」，
-于是任何没写 `origin` / `delegationDepth` 的派生路径（外部 SDK、IM 桥接）都会被灌入提示词。
-注册表也判不了（没注册表、roots 为空、不认识这个 id、调用抛错）时才回退为主智能体——
-原则仍是「实在不认识就照旧汇报」，绝不静默吞掉主智能体的进度。
+v0.2.1 在 header 缺失时保守回退为「主智能体」，于是任何没写 `origin` / `delegationDepth`
+的派生路径都会被灌入提示词；v0.3.0 想用注册表兜底但读的是不存在的 `roots()`；v0.5.1 改成
+读真实存在的 `AgentOptions.subagentDepth`。三道都判不了时才回退为主智能体——原则仍是
+「实在不认识就照旧汇报」，绝不静默吞掉主智能体的进度。
 
 要恢复旧行为（每个智能体各报各的），把 `mainAgentOnly` 关掉即可。
 
@@ -503,7 +512,7 @@ billion-context: import failed: client-modules: could not load "billion-context"
 在有停止的样本里，14 次停止 **14 次全部**落在注入提示词的那一步，详见
 [docs/auto-resume.md](docs/auto-resume.md)）。
 
-它确实是在跟用户抢方向盘，所以有六道刹车（外加一条针对崩溃的例外），任何一条不满足就放手：
+它确实是在跟用户抢方向盘，所以有七道刹车（外加一条针对崩溃的例外），任何一条不满足就放手：
 
 | 刹车 | 行为 |
 |---|---|
@@ -514,6 +523,7 @@ billion-context: import failed: client-modules: could not load "billion-context"
 | 不碰子智能体 | 与 `mainAgentOnly` 一致 |
 | 只救纯文本收尾 | 最后一条 assistant 消息里带 tool call（工具自己 `concludeTurn()`）时不救；读不出来也不救 |
 | 模型说完成就放手 | 收尾那行写了「任务已完成 / all done」等标记时不救 |
+| 不救被截断的回复（v0.5.1） | 本步 finish 是 `max-tokens`（输出撞到长度上限）时不救：那半句话不是「说完就停」，也不是空回复崩溃；finish 从会话事件 `assistant/message` / `assistant/attempt` 的 `stream` 末尾读取 |
 
 **为什么单为"空回复"开一个口子**：2026-11-02 有个会话跑到第 391 步时，模型把工具调用语法
 （`</｜｜DSML｜｜ invoke>`）当成 reasoning 吐了出来，正文和 tool-call 都是空的。驱动器只看
@@ -536,14 +546,15 @@ billion-context: import failed: client-modules: could not load "billion-context"
 | # | 问题 | 说明 |
 |---|---|---|
 | 9 | `maxReportsPerTurn` 只按轮计数，不受 `everyNSteps` 变化影响 | 中途把 `everyNSteps` 调小，本轮的计数不会重置，配额仍然按轮算。属设计取舍。 |
-| 9b | 数字框留空 = 回落到默认值 | 清空「每多少步汇报一次」再保存，写的是 `unset`（删掉该键），恢复成 schema 默认的 10，而不是 0。改完后设置页会立刻显示回落后的值。 |
+| 9b | 数字框留空 = 回落到默认值 | 清空「每多少步汇报一次」再保存，写的是 `unset`（删掉该键），恢复成 schema 默认的 20，而不是 0。改完后设置页会立刻显示回落后的值。 |
 | 10 | `Boolean("false")` 是 `true` | 手写 `cordis.patch.yml` 时若写成 `enabled: "false"`（带引号的字符串），`Boolean("false") === true`，开关会失效。写裸的 `false` 才对。 |
 | 11 | 测试覆盖不到真实生命周期 | `test/index.test.mjs` 的 `fakeCtx` 只实现了 `on()`，没有 `effect()`/dispose，所以"插件卸载时监听是否干净移除"这条**没有测**（依赖 cordis 的作用域自动 dispose，理论上没问题，但没有测试兜底）。客户端那侧同理：`test/client.test.mjs` 手搓的 React 运行时只覆盖状态逻辑，不覆盖真实 React 的并发渲染与事件系统。 |
-| 12 | 兼容性只声明到 `0.2.1-rc.2` | `dsh.compatibility.dshReleases` 只写了 `0.2.0-rc.2` / `0.2.1-rc.2`。更新的 DSH 上如果 `agent/pre-step` 或 `agent/turn-stopping` 的 payload 形状变了，插件**不会报错，只会静默不生效**。 |
+| 12 | 兼容性只声明到 `0.3.0-rc.2` | `dsh.compatibility.dshReleases` 写了 `0.2.0-rc.2` / `0.2.1-rc.2` / `0.3.0-rc.2`。更新的 DSH 上如果 `agent/pre-step` 或 `agent/turn-stopping` 的 payload 形状变了，插件**不会报错，只会静默不生效**。 |
 | 13 | 与其它 `agent/pre-step` 监听器的顺序耦合 | 本插件用 `{ prepend: true }` 抢在最外层，先 `await next()` 拿到下游（含 compaction）的决策，再往批次**末尾**追加。如果将来有别的插件也 prepend 并且**不**调 `next()`，本插件会被短路。 |
 | 14 | 短宣告「已完成」只在**行首**算完成 | 模型收尾只写「已完成」时会被认作完成并放手；但「我已完成第一步」这类句中用法不算。若模型把完成宣告写在长句中间，第六道刹车仍会保守地认为「没宣告完成」而续跑一次。属刻意取舍：宁可多跑一次，也不误判正在干活的任务。 |
 | 15 | 空回复续跑覆盖不到短轮崩溃 | 一轮还没跑到第一个检查点就崩（比如只跑了 5 步），`injectedTurn !== turn` 会先返回 false，救不了。要覆盖它就得拆掉刹车一，那会误伤 73% 的正常收尾——所以不做。 |
-| 16 | 空白消息不区分「模型吐出空回复」和「上游返回空内容」 | `blankEnding` 只看消息形状。如果将来某个 provider 因内容审查等原因返回合法但空的内容，也会被当成崩溃救一次——最坏是空转一步，受 `maxAutoResumesPerTurn` 封顶（默认 2 次，约 ¥0.008）。 |
+| 16 | 空白消息不区分「模型吐出空回复」和「上游返回空内容」 | `blankEnding` 只看消息形状。被 `max-tokens` 截断的空回复已由 finish 判据排除；其余因内容审查等原因返回的合法空内容仍会被当成崩溃救一次——最坏是空转一步，受 `maxAutoResumesPerTurn` 封顶（默认 2 次，约 ¥0.008）。 |
+| 17 | `max-tokens` 截断不自动续跑 | v0.5.1 起，本步 finish 为 `max-tokens` 时不再 steer（那不是说完就停，续跑多半又撞上限）。需要继续时请用户手动发话，或调大模型输出上限。 |
 
 ### 它不会造成什么（也验证过）
 
@@ -569,7 +580,7 @@ billion-context: import failed: client-modules: could not load "billion-context"
 
 ```bash
 npm install          # 只装 @deepseek-ai/schemastery（dev）
-npm test             # 主机 44 组断言 + 客户端 10 组断言
+npm test             # 主机 48 组断言 + 客户端 17 条断言
 npm run test:mutations   # 变异测试：把每处修复改回旧行为，确认用例真的会红
 ```
 
@@ -577,13 +588,21 @@ npm run test:mutations   # 变异测试：把每处修复改回旧行为，确�
 原批次不被改写、`reject`/`aborted` 透传、每轮配额重置、占位符渲染、
 `enabled: false` 不注入但保留注册、schema 默认值、运行中改配置立即生效、
 **子智能体不汇报**（header 判定 + fork 不误伤 + 读不到 header 且无注册表时不误伤 +
-header 缺失时靠 `AgentRegistry.roots()` 兜底 + 注册表判不了/抛错时不误伤 + header 优先于注册表 +
+header 缺失时靠运行时归属兜底 + 注册表判不了/抛错时不误伤 + header 优先于注册表 +
+`AgentOptions.subagentDepth` 运行时深度（真实 0.3.0-rc.2 注册表形状）+
 可关回旧行为）、
 **说了就停的自动续跑**（基准续跑、默认上限 2 次、上限 0 关闭、`autoResume: false`、
 不在检查点上不救、从没汇报过不救、`signal.aborted` 不救、子智能体不救、插件关掉不救、
 换轮重置配额、payload 为空/无 `steer`/`steer` 抛错时不往外抛、抛错时也不会超配额、
 **只救纯文本收尾**（带 tool call 收尾不救、三种读不出形态都不救、`endedWithToolCall` 直测）、
-**模型宣告完成就放手**（`declaredComplete` 直测 11 条、宣告后不 steer、`declaredDone` 判据直测）、
+**模型宣告完成就放手**（`declaredComplete` 直测 11 条 + v0.5.1 的否定式收尾/宣告变体/宣告后再开工、
+宣告后不 steer、`declaredDone` 判据直测）、
+**max-tokens 截断不续跑**（`lastFinishKind` 直测、`finishKind` 判据直测、端到端 pass）、
+**提示词 v3 与目标锚点（v0.6.0 第 16 组）**（默认模板 ≤300 字且五字段/三条硬约束/防漂移指令齐全、
+`goalAnchors` 只读解析初始与当前长期目标：人类消息兜底、跳过上下文与插件自身提示、结构化 `goal/change`
+优先且 `clear` 后回落「同初始」、60 字截断不劈坏 emoji、多行压单行、各种抛错回落占位文本、
+端到端注入内容带两个锚点、结构化 goal 被编辑后同时出现「最初」与「现在」、自定义模板不用占位符时零读取、
+续跑提示带锚点且 ≤200 字）、
 **两个判据共用一份会话快照**（一次 `turn-stopping` 只翻一遍历史、传了快照就不再问 session）、
 **没有 agent 的步骤不串号**、
 **不改下游决策的其它字段**（`startsRequestSeries` 与未知字段原样保留、不就地改下游对象、
@@ -592,14 +611,15 @@ header 缺失时靠 `AgentRegistry.roots()` 兜底 + 注册表判不了/抛错�
 **客户端（配置页）另有 `test/client.test.mjs`**：用一个最小 React 运行时
 （`useState`/`useEffect`/`useRef` + 手搓 `jsx`/`jsxs`）把 `lib/client.js` 真的挂起来，
 假 `ctx` 里的 `configForms` 复刻了「`unset` 会推动 revision」这一真实行为，
-然后逐条断言页面结构、草稿保留、放弃/重置、`unset` 语义、禁用态等 10 条。
+然后逐条断言页面结构、草稿保留、放弃/重置、`unset` 语义、禁用态等 17 条。
 渲染是**稳定化重渲染**（反复渲染到某一轮没有 effect 执行），否则「外部 revision 变化时保留草稿」
 这类在 effect 里改状态的修复根本测不到。
 
 **为什么还要 `test/verify-client-mutations.mjs`**：测试全绿不代表它在测东西。这个脚本把每处修复
-临时改回旧行为再跑一遍测试，只有对应用例变红才算守住。当前 4 处被守住、1 处是冗余兜底
+临时改回旧行为再跑一遍测试，只有对应用例变红才算守住。当前 11 处被守住、1 处是冗余兜底
 （`resetKey` 的 `inFlight` 与 `draftRef` 守卫互相覆盖，单独撤掉观察不到，组合撤掉才有反应，
-所以另有一条组合用例）、0 处漏测。
+所以另有一条组合用例）、0 处漏测。服务端同理有 `test/verify-server-mutations.mjs`，把 v0.5.1
+的七处服务端修复逐个改回旧行为，7/7 被对应用例捕获。
 
 另有 `test/verify-subagent-real.mjs`：只读扫描本机真实会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`），
 用真实 header 调用插件里的 `isSubagent` 断言判定结果，避免用假数据自证。当前样本 276 个会话
@@ -618,14 +638,15 @@ dsh-step-pause/
 ├── lib/client.js              # 浏览器半边：插件页配置页 + 侧边栏头像→设置 的配置段
 ├── locale/{zh,en}.json        # 插件页标题与描述
 ├── icon.svg                   # 插件页图标
-├── test/index.test.mjs        # 主机离线行为测试（44 组断言）
-├── test/client.test.mjs       # 客户端配置页测试（10 组断言，最小 React 运行时）
-├── test/verify-client-mutations.mjs  # 变异测试：确认上面那些用例真的会红
+├── test/index.test.mjs        # 主机离线行为测试（48 组断言）
+├── test/client.test.mjs       # 客户端配置页测试（17 条断言，最小 React 运行时）
+├── test/verify-client-mutations.mjs  # 客户端变异测试：确认上面那些用例真的会红
+├── test/verify-server-mutations.mjs  # 服务端变异测试：v0.5.1 七处修复逐条验证
 ├── test/verify-subagent-real.mjs  # 用本机真实会话日志验证子智能体判定
 ├── docs/config-page.png       # 实测截图
 ├── docs/cost.md               # N 越大越省：实测证据与定价换算
 ├── docs/overhead-vs-n.svg     # 开销随 N 变化的曲线（与文档同源生成）
-├── docs/auto-resume.md        # 说了就停的成因与自动续跑的六道刹车（含空回复崩溃例外）
+├── docs/auto-resume.md        # 说了就停的成因与自动续跑的七道刹车（含空回复崩溃例外）
 └── tools/
     ├── snapshot.mjs           # 一次扫描出「实测数据」整张表的数字（JSON）
     ├── n-scaling-report.mjs   # 跨会话统计：实测 P/R/B 并画出 N 对照表
@@ -690,7 +711,7 @@ injected message is a real `user` message that lands in session history.
 dsh plugin --profile <profile> add file:<absolute path to this repo>
 ```
 
-Requires DeepSeek Harness `0.2.0-rc.2` / `0.2.1-rc.2` and Node `^22.19.0 || >=24.0.0`.
+Requires DeepSeek Harness `0.2.0-rc.2` / `0.2.1-rc.2` / `0.3.0-rc.2` and Node `^22.19.0 || >=24.0.0`.
 
 ## License
 

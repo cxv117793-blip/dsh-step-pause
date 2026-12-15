@@ -51,6 +51,8 @@ const RESUME = '[自动 · 分步暂停 · 续跑检查]'
 //   mid      —— 中期版（要求用 5-10 行讲进度）
 //   earliest —— 最早那版（先暂停手上的工作）
 function generation(text) {
+  // v0.6.0 的模板也有「一次性检查点」，必须先判；用 v3 独有的「目标核对」字段区分。
+  if (text.includes('目标核对')) return 'v060'
   if (text.includes('一次性检查点')) return 'v045plus'
   if (text.includes('用 5-10 行说明当前进度，然后')) return 'mid'
   if (text.includes('先暂停手上的工作')) return 'earliest'
@@ -72,7 +74,7 @@ for (const w of fs.readdirSync(ROOT)) {
 
 let total = 0
 let stopped = 0
-const byGen = { v045plus: { total: 0, stopped: 0 }, mid: { total: 0, stopped: 0 }, earliest: { total: 0, stopped: 0 }, unknown: { total: 0, stopped: 0 } }
+const byGen = { v060: { total: 0, stopped: 0 }, v045plus: { total: 0, stopped: 0 }, mid: { total: 0, stopped: 0 }, earliest: { total: 0, stopped: 0 }, unknown: { total: 0, stopped: 0 } }
 let resumes = 0
 let resumedAndContinued = 0
 const resumeSamples = []
@@ -161,7 +163,7 @@ console.log('检查点总数：', total)
 console.log('说了就停：', stopped, pct(stopped, total))
 
 // 同一份样本按提示词代次拆开看，避免「老版本的历史记录」拉高当前版本的数字
-const GEN_LABEL = { v045plus: 'v0.4.5 起（一次性检查点）', mid: '中期版（5-10 行讲进度）', earliest: '最早版（先暂停手上的工作）', unknown: '无法判定代次' }
+const GEN_LABEL = { v060: 'v0.6.0 起（提示词 v3：目标核对）', v045plus: 'v0.4.5–v0.5.x（一次性检查点）', mid: '中期版（5-10 行讲进度）', earliest: '最早版（先暂停手上的工作）', unknown: '无法判定代次' }
 console.log('\n按提示词代次拆分：')
 for (const [key, label] of Object.entries(GEN_LABEL)) {
   const g = byGen[key]

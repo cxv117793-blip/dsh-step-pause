@@ -9,6 +9,10 @@ import {
   Config,
   declaredComplete,
   endedWithToolCall,
+  goalAnchors,
+  GOAL_SUMMARY_MAX_CHARS,
+  isSubagent,
+  lastFinishKind,
   shouldAutoResume,
 } from '../lib/index.js'
 
@@ -902,8 +906,10 @@ async function stopAtCheckpoint(config, { step = 10, turn = 1, registry, resumea
   })
   const stop = turnStoppingHandler()
   await run(payloadOf(10, 1, { agent }), base)
+  // 注入检查点时模板要读目标锚点，可能翻过历史；这里只数 turn-stopping 期间的次数。
+  const beforeStop = derivations
   stop({ agent, turn: 1, signal: { aborted: false } })
-  assert.equal(derivations, 1, '一次 turn-stopping 只翻一遍会话历史')
+  assert.equal(derivations - beforeStop, 1, '一次 turn-stopping 只翻一遍会话历史')
   assert.equal(steered.length, 1, '纯文本收尾照常救回来')
 
   // 传了快照就不该再去问 session。
@@ -1137,6 +1143,191 @@ async function stopAtCheckpoint(config, { step = 10, turn = 1, registry, resumea
   )
 }
 
+// 15. v0.5.1 服务端回归：完成宣告里的否定式收尾、运行时子智能体深度、max-tokens 截断
+{
+  const withText = (text) => ({
+    session: { deriveMessages: () => [{ role: 'assistant', content: [{ type: 'text', text }] }] },
+  })
+
+  // 15a. 「没有任何遗留问题 / 没有问题 / 未发现问题」是收尾，不是「还没做完」。
+  // 旧实现把 marker 前 12 字内出现的「没有/未」当否定词，这些真收尾全被判成未完成，
+  // 自动续跑会在已完成时把轮次再拉回来。
+  for (const done of [
+    '现在没有任何遗留问题了，任务已完成。',
+    '没有任何遗留问题了，任务已完成。',
+    '现在没有任何问题，任务已完成。',
+    '所有测试都通过了，没有发现问题，任务已完成。',
+    '检查完毕，未发现问题，任务已完成。',
+    '已经没有待办了，任务已完成。',
+    '没有任何未完成项，任务已完成。',
+    '所有工作都做完了，没有剩余事项。',
+    '全部结束。',
+    '本次任务到此结束。',
+    '所有工作已全部结束，没有问题。',
+    'Everything is finished.',
+    'Task complete. No issues found.',
+    'The work is complete.',
+    'All tests pass, there are no problems. All done.',
+  ]) {
+    assert.equal(declaredComplete(withText(done)), true, '应是完成宣告：' + done)
+  }
+
+  // 否定词仍必须锚定在 marker 紧前方：真·未完成不能因为放宽而漏掉。
+  for (const notDone of [
+    '尚未全部完成，下一步继续处理 t3。',
+    '还没全部完成。',
+    'not all done yet',
+    '还没有完全做完，任务已完成。',
+    '还没有全部完成。',
+  ]) {
+    // 最后一句「任务已完成」在句末，属于真宣告——不在此列；其余必须判 false。
+    if (notDone === '还没有完全做完，任务已完成。') continue
+    assert.equal(declaredComplete(withText(notDone)), false, '仍是未完成：' + notDone)
+  }
+
+  // 宣告后面跟着再开工的信号（不论动词是什么）不算收尾。
+  assert.equal(declaredComplete(withText('任务已完成。接下来进入第二阶段。')), false, '宣告后说接着做，不算收尾')
+  assert.equal(declaredComplete(withText('第一阶段全部结束，接下来进入第二阶段。')), false, '「全部结束」后仍有下一步')
+  assert.equal(declaredComplete(withText('第一阶段全部结束，然后开始第二阶段。')), false, '「然后开始」也要拦住')
+  assert.equal(declaredComplete(withText('全部结束，接下来交付报告。')), false, '「接下来交付」同属续做')
+  // 而真收尾尾部仍认。
+  assert.equal(declaredComplete(withText('全部结束。')), true, '单独的「全部结束」是收尾')
+  assert.equal(declaredComplete(withText('任务已完成。无需继续操作。')), true, '「无需继续」豁免不变')
+
+  // 15b. 子智能体运行时深度：dsh-subagent 0.3.x 把深度写在 AgentOptions.subagentDepth，
+  // 持久化 header 可能读不到或没写全。旧实现只认 header 和一个不存在的 roots()。
+  const childByOption = {
+    id: 'child-opt',
+    options: { provider: 'p', model: 'm', subagentDepth: 1 },
+    session: { id: 'child-opt', header: { id: 'child-opt' } },
+  }
+  // 真实 0.3.0-rc.2 的 AgentRegistry 形状：有 get/list，没有 roots。
+  const dshRegistry = {
+    get: (id) => (id === 'child-opt' ? childByOption : id === 'main-opt' ? mainAgentForOpt : undefined),
+    list: () => [childByOption, mainAgentForOpt],
+  }
+  const mainAgentForOpt = {
+    id: 'main-opt',
+    options: { provider: 'p', model: 'm' },
+    session: { id: 'main-opt', header: { id: 'main-opt' } },
+  }
+  assert.equal(isSubagent(childByOption, dshRegistry), true, 'options.subagentDepth=1 应判为子智能体')
+  assert.equal(isSubagent(mainAgentForOpt, dshRegistry), false, '顶级 agent 仍为主智能体')
+  // 冷启动 header 读不到（抛错）时也能靠运行时深度判。
+  const coldChild = {
+    id: 'cold',
+    options: { subagentDepth: 2 },
+    get session() {
+      throw new Error('header unavailable')
+    },
+  }
+  assert.equal(isSubagent(coldChild, undefined), true, 'header 不可读时仍能靠运行时深度判为子智能体')
+  // fork（有 parentSession / isSeeded，无深度）不受影响。
+  const forkByOpt = {
+    id: 'fork-opt',
+    options: { provider: 'p', model: 'm' },
+    session: { id: 'fork-opt', header: { id: 'fork-opt', parentSession: 'p', isSeeded: true } },
+  }
+  assert.equal(isSubagent(forkByOpt, dshRegistry), false, 'fork 仍是主智能体')
+
+  // 端到端：pre-step 不向「只有 options.subagentDepth」的子智能体注入；
+  // 注册表只有 get/list（无 roots）时也不抛错、主智能体照常汇报。
+  const runReal = setup({ everyNSteps: 2 }, dshRegistry)
+  const dChild = await runReal(payloadOf(2, 1, { agent: childByOption }), base)
+  assert.equal(dChild.messages.length, 0, '运行时深度判定的子智能体不汇报')
+  const dMain = await runReal(payloadOf(2, 1, { agent: mainAgentForOpt }), base)
+  assert.equal(dMain.messages.length, 1, '主智能体照常汇报')
+
+  // 15c. max-tokens 截断不是「说完就停」，也不是空回复崩溃。
+  const finishEvent = (kind, extra = {}) => ({
+    type: 'assistant/message',
+    data: {
+      stream: [{ type: 'chunk', time: 1, chunk: { type: 'finish', reason: { kind } } }],
+      ...extra,
+    },
+  })
+  const agentWithEvents = (events, content) => ({
+    session: {
+      id: 'm',
+      header: { id: 'm' },
+      deriveMessages: () => [{ role: 'assistant', content }],
+      snapshotEvents: () => events,
+    },
+  })
+  assert.equal(lastFinishKind(agentWithEvents([finishEvent('max-tokens')], [{ type: 'text', text: '半句' }])), 'max-tokens')
+  assert.equal(lastFinishKind(agentWithEvents([finishEvent('stop')], [{ type: 'text', text: '完成' }])), 'stop')
+  assert.equal(lastFinishKind(agentWithEvents([], [])), undefined, '没有 finish 记录时判不了')
+  assert.equal(lastFinishKind({ id: 'old-session-shape' }), undefined, '没有 snapshotEvents 时判不了，不抛错')
+  assert.equal(
+    lastFinishKind({ session: { snapshotEvents: () => { throw new Error('x') } } }),
+    undefined,
+    '读事件抛错时返回 undefined',
+  )
+
+  const okState = { turn: 1, step: 10, injectedTurn: 1, injectedStep: 10, autoResumes: 0, resumedStep: 0 }
+  const opts = { enabled: true, autoResume: true, maxAutoResumesPerTurn: 2 }
+  const input = {
+    state: okState,
+    turn: 1,
+    opts,
+    aborted: false,
+    isSubagent: false,
+    endedWithToolCall: false,
+    declaredDone: false,
+    blankEnding: false,
+  }
+  assert.equal(shouldAutoResume(input), true, '基准：检查点上纯文本收尾照旧续跑')
+  assert.equal(shouldAutoResume({ ...input, finishKind: 'stop' }), true, '正常说完照旧')
+  assert.equal(shouldAutoResume({ ...input, finishKind: 'max-tokens' }), false, 'max-tokens 截断不续跑')
+  assert.equal(
+    shouldAutoResume({ ...input, finishKind: 'max-tokens', blankEnding: true }),
+    false,
+    '截断的空回复不借空白口子续跑',
+  )
+
+  // 端到端：停在检查点上但 finish 是 max-tokens → 不 steer；即使正文为空也不 steer。
+  {
+    const run = setup({ everyNSteps: 10 })
+    const stop = turnStoppingHandler()
+    const truncated = steerableAgent({
+      session: {
+        id: 'm',
+        header: { id: 'm' },
+        deriveMessages: () => [{ role: 'assistant', content: [{ type: 'text', text: '我先说明……（被截断' }] }],
+        snapshotEvents: () => [finishEvent('max-tokens')],
+      },
+    })
+    await run(payloadOf(10, 1, { agent: truncated.agent }), base)
+    stop({ agent: truncated.agent, turn: 1, signal: { aborted: false } })
+    assert.equal(truncated.steered.length, 0, 'max-tokens 截断的收尾不该被续跑')
+
+    const truncatedBlank = steerableAgent({
+      session: {
+        id: 'm',
+        header: { id: 'm' },
+        deriveMessages: () => [{ role: 'assistant', content: [] }],
+        snapshotEvents: () => [finishEvent('max-tokens')],
+      },
+    })
+    await run(payloadOf(10, 1, { agent: truncatedBlank.agent }), base)
+    stop({ agent: truncatedBlank.agent, turn: 1, signal: { aborted: false } })
+    assert.equal(truncatedBlank.steered.length, 0, 'max-tokens 截断产生的空内容不是崩溃，不该续跑')
+
+    // 同样停在检查点上、finish 为 stop 的纯文本收尾 → 照常续跑。
+    const normalStop = steerableAgent({
+      session: {
+        id: 'm',
+        header: { id: 'm' },
+        deriveMessages: () => [{ role: 'assistant', content: [{ type: 'text', text: '进度说明……' }] }],
+        snapshotEvents: () => [finishEvent('stop')],
+      },
+    })
+    await run(payloadOf(10, 1, { agent: normalStop.agent }), base)
+    stop({ agent: normalStop.agent, turn: 1, signal: { aborted: false } })
+    assert.equal(normalStop.steered.length, 1, 'finish=stop 的检查点收尾仍照旧续跑')
+  }
+}
+
 // 14c. 端到端：空回复崩溃 → 真的 steer 了续跑提示；正常文本收尾 → 不 steer
 {
   const run = setup({ everyNSteps: 10 })
@@ -1171,6 +1362,253 @@ async function stopAtCheckpoint(config, { step = 10, turn = 1, registry, resumea
   await run(payloadOf(11, 1, { agent: normal.agent }), base)
   stop({ agent: normal.agent, turn: 1, signal: { aborted: false } })
   assert.equal(normal.steered.length, 0, '正常收尾在离开检查点后不该被救')
+}
+
+// 16. v0.6.0：提示词精简重构 + 目标锚点（初始 / 当前长期，防目标漂移）
+{
+  // 16a. 默认提示词模板本身的硬指标。
+  const tpl = Config({}).prompt.get()
+  const chars = [...tpl]
+  assert.ok(chars.length <= 300, '默认模板应 ≤300 字（旧 414 字），实际 ' + chars.length)
+  assert.equal(chars.length, 291, '模板字数锁定，防止以后又悄悄膨胀')
+  for (const token of ['{{step}}', '{{every}}', '{{initialGoal}}', '{{currentGoal}}']) {
+    assert.ok(tpl.includes(token), '模板应包含占位符 ' + token)
+  }
+  // 五个报告字段与三条硬约束一个都不能少。
+  for (const field of ['在做｜', '已做｜', '下一步｜', '卡点｜', '目标核对｜']) {
+    assert.ok(tpl.includes(field), '模板缺少字段 ' + field)
+  }
+  for (const rule of ['只写正文', '不新建或改文档', '不加标题', '不维护或推算步数', '真实工具调用收尾', '任务已完成', '≤8 行']) {
+    assert.ok(tpl.includes(rule), '模板缺少约束：' + rule)
+  }
+  // 防漂移指令：一致写一致，不一致要区分「用户改向」与「自己偏航」。
+  for (const phrase of ['一致写「一致」', '用户改向照办', '偏航立即拉回']) {
+    assert.ok(tpl.includes(phrase), '模板缺少防漂移指令：' + phrase)
+  }
+
+  // 16b. goalAnchors 纯函数：只读、永不抛错、输出已压缩。
+  const mkAgent = ({ messages = [], events = [] } = {}) => ({
+    session: {
+      id: 'm',
+      header: { id: 'm' },
+      deriveMessages: () => messages,
+      snapshotEvents: () => events,
+    },
+  })
+  const human = (text) => ({ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] })
+  const goalEvent = (data) => ({ type: 'goal/change', data })
+
+  // 只有人类消息：初始 = 最早一条人类消息，当前 = 同初始。
+  {
+    const a = mkAgent({
+      messages: [
+        human('  把 dsh-step-pause 的提示词优化到更省 token、更清晰，并防止目标漂移  '),
+        human('继续'),
+        { role: 'assistant', content: [{ type: 'text', text: '好的' }] },
+      ],
+    })
+    const anchors = goalAnchors(a)
+    assert.equal(anchors.initialGoal, '把 dsh-step-pause 的提示词优化到更省 token、更清晰，并防止目标漂移', '初始取最早人类消息并压成单行')
+    assert.equal(anchors.currentGoal, '同初始', '没有结构化 goal 时当前就是同初始')
+  }
+  // 临时确认（「继续」）不会被当成初始目标——因为最早那条才是；但插件自己的提示词、上下文类消息都跳过。
+  {
+    const a = mkAgent({
+      messages: [
+        { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>…' }] },
+        { role: 'user', source: { kind: 'step-pause' }, content: [{ type: 'text', text: '[自动 · 分步暂停 · 第 20 步]…' }] },
+        { role: 'assistant', content: [{ type: 'text', text: '开始' }] },
+        human('真正的人类目标：修好插件'),
+      ],
+    })
+    const anchors = goalAnchors(a)
+    assert.equal(anchors.initialGoal, '真正的人类目标：修好插件', '上下文消息与插件自己的提示不算初始目标')
+  }
+  // 结构化 goal：初始取首个目标，当前取最新；clear 之后当前回落到「同初始」，初始不变。
+  {
+    const a = mkAgent({
+      events: [
+        goalEvent({ operation: 'create', goal: { objective: '初始目标：让长任务不再黑盒' }, roundsStarted: 0 }),
+        goalEvent({ operation: 'edit', goal: { objective: '初始目标：让长任务不再黑盒（补：加状态栏）' }, roundsStarted: 2 }),
+      ],
+      messages: [human('人类的第一条消息（会被结构化目标盖过）')],
+    })
+    const anchors = goalAnchors(a)
+    assert.equal(anchors.initialGoal, '初始目标：让长任务不再黑盒', '初始目标取首个结构化 goal，而不是最新')
+    assert.equal(anchors.currentGoal, '初始目标：让长任务不再黑盒（补：加状态栏）', '当前长期目标取最新结构化 goal')
+    // clear 之后：当前回落到「同初始」，初始仍保留最初的目标。
+    const cleared = mkAgent({
+      events: [
+        goalEvent({ operation: 'create', goal: { objective: '旧目标' } }),
+        goalEvent({ operation: 'clear', cleared: { id: 'g1', revision: 2 } }),
+      ],
+    })
+    assert.equal(goalAnchors(cleared).initialGoal, '旧目标', 'clear 不影响已记录的初始')
+    assert.equal(goalAnchors(cleared).currentGoal, '同初始', 'clear 后当前回落到同初始')
+  }
+  // 超长目标压缩到上限，且不把代理对（emoji）劈成半个。
+  {
+    const long = '🎯'.repeat(100) + '结尾'
+    const anchors = goalAnchors(mkAgent({ messages: [human(long)] }))
+    assert.equal([...anchors.initialGoal].length <= GOAL_SUMMARY_MAX_CHARS, true, '初始目标应截到上限内')
+    assert.ok(anchors.initialGoal.endsWith('…'), '超长目标应以省略号结尾')
+    assert.equal(anchors.initialGoal.includes('\uFFFD'), false, '不能劈坏 emoji')
+    const longCurrent = goalAnchors(mkAgent({ events: [goalEvent({ operation: 'create', goal: { objective: long } })] }))
+    assert.equal([...longCurrent.currentGoal].length <= GOAL_SUMMARY_MAX_CHARS, true, '当前目标同样截到上限内')
+  }
+  // 换行与多空白压成单行。
+  assert.equal(goalAnchors(mkAgent({ messages: [human('第一行\n\n  第二行\t第三行')] })).initialGoal, '第一行 第二行 第三行', '多行目标压成单行')
+  // 什么都没有 / 全抛错：回落占位文本，不抛。
+  assert.deepEqual(goalAnchors(mkAgent()), { initialGoal: '未记录', currentGoal: '同初始' })
+  assert.deepEqual(goalAnchors(null), { initialGoal: '未记录', currentGoal: '同初始' })
+  assert.deepEqual(goalAnchors({ session: { deriveMessages: () => { throw new Error('x') }, snapshotEvents: () => { throw new Error('y') } } }), { initialGoal: '未记录', currentGoal: '同初始' }, '读取抛错时回落占位文本')
+  assert.deepEqual(goalAnchors(undefined), { initialGoal: '未记录', currentGoal: '同初始' })
+
+  // 16c. 端到端：pre-step 注入的提示词里带上了两个目标锚点。
+  {
+    const target = '给 dsh-step-pause 做提示词优化：更省 token、更清晰、更全面，并防止目标漂移'
+    const a = {
+      id: 'g1',
+      session: {
+        id: 'g1',
+        header: { id: 'g1' },
+        deriveMessages: () => [human(target)],
+        snapshotEvents: () => [],
+      },
+    }
+    const run = setup({ everyNSteps: 2 })
+    const d = await run(payloadOf(2, 1, { agent: a }), base)
+    const text = d.messages[0].content[0].text
+    assert.ok(text.includes('初始「' + target + '」'), '注入内容应含初始目标')
+    assert.ok(text.includes('当前长期「同初始」'), '没有结构化 goal 时当前长期显示同初始')
+    assert.ok(text.includes('第 2 步／每 2 步'), '步数占位符照常渲染')
+    assert.equal(/{{|}}/.test(text), false, '所有占位符都应被替换')
+    assert.ok([...text].length <= 300, '真实渲染应 ≤300 字，实际 ' + [...text].length)
+  }
+  // 16d. 结构化 goal 被编辑后，检查点里同时出现「最初」与「现在」，让模型能看出偏航。
+  {
+    const a = {
+      id: 'g2',
+      session: {
+        id: 'g2',
+        header: { id: 'g2' },
+        deriveMessages: () => [],
+        snapshotEvents: () => [
+          goalEvent({ operation: 'create', goal: { objective: '交付可用插件并更新文档' } }),
+          goalEvent({ operation: 'edit', goal: { objective: '继续写更多测试' } }),
+        ],
+      },
+    }
+    const run = setup({ everyNSteps: 2 })
+    const d = await run(payloadOf(2, 1, { agent: a }), base)
+    const text = d.messages[0].content[0].text
+    assert.ok(text.includes('初始「交付可用插件并更新文档」'))
+    assert.ok(text.includes('当前长期「继续写更多测试」'))
+  }
+  // 16e. 自定义提示词不用目标占位符时，不读会话历史（零开销）。
+  {
+    let reads = 0
+    const a = { id: 'noread', session: { id: 'noread', header: { id: 'noread' }, deriveMessages: () => { reads++; return [] }, snapshotEvents: () => { reads++; return [] } } }
+    const run = setup({ everyNSteps: 2, prompt: '只说进度 P{{step}}' })
+    const d = await run(payloadOf(2, 1, { agent: a }), base)
+    assert.equal(d.messages[0].content[0].text, '只说进度 P2')
+    assert.equal(reads, 0, '自定义模板不用目标占位符时不应读会话历史')
+  }
+  // 16f. 续跑提示词同样带目标锚点，并且仍然短（≤旧版 147 字）。
+  {
+    const goalText = '把 dsh-step-pause 的续跑提示也带上目标，防止跑偏'
+    const { agent, steered } = steerableAgent({
+      session: { id: 'main', header: { id: 'main' }, deriveMessages: () => [human(goalText), { role: 'assistant', content: [{ type: 'text', text: '进度……' }] }] },
+    })
+    const run = setup({ everyNSteps: 10 })
+    const stop = turnStoppingHandler()
+    await run(payloadOf(10, 1, { agent }), base)
+    stop({ agent, turn: 1, signal: { aborted: false } })
+    assert.equal(steered.length, 1)
+    const text = steered[0].content[0].text
+    assert.ok(text.startsWith('[自动 · 分步暂停 · 续跑检查]'), '续跑提示签名不变（真实日志统计脚本靠它识别）')
+    assert.ok(text.includes('初始「' + goalText + '」'), '续跑提示应含初始目标')
+    assert.ok(text.includes('当前长期「同初始」'), '续跑提示应含当前长期目标')
+    assert.ok(text.includes('任务已完成'), '退出出口不变')
+    assert.equal(/{{|}}/.test(text), false, '续跑提示里不应残留占位符')
+    assert.ok([...text].length <= 200, '带目标后仍在 200 字内，实际 ' + [...text].length)
+  }
+
+  // 16g. 整体协调：turn-stopping 按需读会话、且一次 turn-stopping 只读一遍。
+  {
+    const goalText = '把 dsh-step-pause 整体协调优化一遍'
+    const finishStop = { type: 'assistant/message', data: { stream: [{ type: 'chunk', time: 1, chunk: { type: 'finish', reason: { kind: 'stop' } } }] } }
+    let derivations = 0
+    let snapshots = 0
+    const counted = (events = []) => ({
+      id: 'main',
+      session: {
+        id: 'main',
+        header: { id: 'main' },
+        deriveMessages() {
+          derivations += 1
+          return [human(goalText), { role: 'assistant', content: [{ type: 'text', text: '进度……' }] }]
+        },
+        snapshotEvents() {
+          snapshots += 1
+          return events
+        },
+      },
+      steer: steerableAgent().agent.steer,
+    })
+
+    // 关掉自动续跑：turn-stopping 直接放手，历史一次都不读（之前的实现也会读）。
+    {
+      const a = counted()
+      const steered = []
+      a.steer = (m) => steered.push(m)
+      const run = setup({ everyNSteps: 10, autoResume: false })
+      await run(payloadOf(10, 1, { agent: a }), base)
+      const beforeD = derivations
+      const beforeS = snapshots
+      turnStoppingHandler()({ agent: a, turn: 1, signal: { aborted: false } })
+      assert.equal(steered.length, 0)
+      assert.equal(derivations - beforeD, 0, 'autoResume=false 时 turn-stopping 不应读 deriveMessages')
+      assert.equal(snapshots - beforeS, 0, 'autoResume=false 时 turn-stopping 不应读 snapshotEvents')
+    }
+    // 用户已取消：同样一次都不读。
+    {
+      const a = counted()
+      const steered = []
+      a.steer = (m) => steered.push(m)
+      const run = setup({ everyNSteps: 10 })
+      await run(payloadOf(10, 1, { agent: a }), base)
+      const beforeD = derivations
+      const beforeS = snapshots
+      turnStoppingHandler()({ agent: a, turn: 1, signal: { aborted: true } })
+      assert.equal(steered.length, 0)
+      assert.equal(derivations - beforeD, 0, '已取消时 turn-stopping 不应读 deriveMessages')
+      assert.equal(snapshots - beforeS, 0, '已取消时 turn-stopping 不应读 snapshotEvents')
+    }
+    // 正常触发续跑：finish 判据、完成宣告判据、空白判据、续跑提示的目标锚点共用同一份快照。
+    {
+      const a = counted([finishStop])
+      const steered = []
+      a.steer = (m) => steered.push(m)
+      const run = setup({ everyNSteps: 10 })
+      await run(payloadOf(10, 1, { agent: a }), base)
+      const beforeD = derivations
+      const beforeS = snapshots
+      turnStoppingHandler()({ agent: a, turn: 1, signal: { aborted: false } })
+      assert.equal(steered.length, 1, '正常情况仍应续跑')
+      assert.equal(derivations - beforeD, 1, '一次 turn-stopping 只读一遍 deriveMessages，实际 ' + (derivations - beforeD))
+      assert.equal(snapshots - beforeS, 1, '一次 turn-stopping 只读一遍 snapshotEvents，实际 ' + (snapshots - beforeS))
+      const text = steered[0].content[0].text
+      assert.ok(text.includes('初始「' + goalText + '」'), '续跑提示应含初始目标（来自同一份 messages 快照）')
+    }
+    // 直接调用也接受预取快照：不再问 session。
+    {
+      const touch = { session: { snapshotEvents() { throw new Error('不该被调用') }, deriveMessages() { throw new Error('不该被调用') } } }
+      const snap = [human('预取快照里的目标')]
+      assert.deepEqual(goalAnchors(touch, snap, []), { initialGoal: '预取快照里的目标', currentGoal: '同初始' }, 'goalAnchors 应接受预取快照')
+      assert.equal(lastFinishKind(touch, [finishStop]), 'stop', 'lastFinishKind 应接受预取事件快照')
+    }
+  }
 }
 
 console.log('all green')

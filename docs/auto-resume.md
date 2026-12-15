@@ -101,7 +101,7 @@ inject(input)   { this.send(input, "next-step", false); }
 
 ## 但「能拉回来」也意味着「可能停不下来」
 
-这是必须认真对待的风险：自动续跑本质上是在跟用户抢方向盘。所以六条刹车（外加一条针对崩溃的例外）都是**默认保守**——任何一条不满足就放手，让这一轮正常结束。
+这是必须认真对待的风险：自动续跑本质上是在跟用户抢方向盘。所以七条刹车（外加一条针对崩溃的例外）都是**默认保守**——任何一条不满足就放手，让这一轮正常结束。
 
 判断逻辑收在一个纯函数 `shouldAutoResume()` 里，逐条可测：
 
@@ -220,10 +220,13 @@ const COMPLETION_MARKERS = [
    否则 `（任务已完成）` 里的括号会把额度吃光。
    > v0.4.8 及以前的额度是 4 个字符，于是 `已完成，还差 2 个`、`大部分已完成，还剩 3 个` 照样漏网。
    > 收紧到 2 之后，真正的收尾（`全部做完了，收工`）仍然通过，报进度的过不去。
-2. **marker 紧前面 12 个字符内不能出现否定词**（`尚未|还没|没有|不是|并未|并非|未能|未|not|isn't|aren't|n't`）。
+2. **marker 紧前方不能是否定词**（v0.5.1 起只看紧贴 marker 的词尾：`尚未|还没|没有|不是|并未|并非|未能|未|没` / `not|isn't|aren't|…`）。
    `'全部完成'` 是「尚未**全部完成**」的子串、`'all done'` 是「not **all done** yet」的子串 ——
    少了这条，「尚未全部完成，下一步继续处理 t3」会被判成已完成，第六道刹车恰恰在最该救的时刻放手。
    > 回看窗口原来是 4 个字符，`尚未真正全部完成`、`还没能全部完成` 会从缝隙里溜过去（v0.4.9 修）。
+   > v0.5.0 及以前是「marker 前 12 字内出现 没有/未 就算否定」，会把 `现在没有任何遗留问题了，任务已完成。`
+   > `所有测试都通过了，没有发现问题，任务已完成。` 这类真收尾判成未完成；v0.5.1 改成锚定词尾，
+   > 并白名单掉「没有问题 / 未发现问题 / 没有剩余事项」这类否定式收尾里的假「未完成信号」。
 3. **marker 之后不能再出现续做信号**（`CI_CONTINUATION`，比早期那 5 个词的 `CONTINUATION` 宽得多：
    含 `然后 / 随后 / 现在 / 稍后 / 下面 / 接着 / 继续 / no need to …` 的中英文动词搭配）。
    `'全部完成，现在继续创建 t4.txt。'` 不是宣告。唯一豁免是 `'无需继续'` 这类被否掉的收尾从句
@@ -260,6 +263,21 @@ const COMPLETION_MARKERS = [
 都判未完成 **243 条（96.4%）**。也就是说收紧判定没有误伤任何一条真实收尾，
 同时又补上了初版漏掉的那条真宣告（样本是「世界观考据工作已经完成并交付」）。
 
+### 刹车七：被 max-tokens 截断的回复不救（v0.5.1）
+
+`step()` 有两种 `completed`：正常说完（`finish: stop` 且无工具调用）和输出撞到长度上限
+（`finish: max-tokens`）。后者不是「说完就停」，续跑大概率再次撞上限。旧实现读不到 finish 原因，
+照常续跑；而且空正文的截断还会被 `blankEnding` 的崩溃口子当成空回复崩溃。
+
+v0.5.1 起 `turn-stopping` 读会话事件里末尾一条 `assistant/message` / `assistant/attempt` 的
+`stream`，取最后一条 `finish` 记录的 `reason.kind`（`lastFinishKind(agent)`）：
+`shouldAutoResume({ …, finishKind })` 在 `finishKind === 'max-tokens'` 时直接放手；
+同时 `blankEnding` 对此类回复一律按 `false` 传入，不让崩溃口子为截断开。
+读不到 finish（旧日志、无 `snapshotEvents`、抛错）时与旧行为一致，按未截断处理。
+
+真实日志只读核验（2026-12-15，471 个会话）：末尾带 finish 记录的 `assistant/message` 共 397 条，
+`lastFinishKind` 与原始 stream 逐条一致（stop 321、tool-calls 76，样本中无 max-tokens，43 条旧事件无 finish 记录）。
+
 ### 还有一层：续跑提示词写死，不可配置
 
 `RESUME_PROMPT` 刻意**不做成配置项**。它必须同时做到两件事：
@@ -271,11 +289,11 @@ const COMPLETION_MARKERS = [
 
 ```text
 [自动 · 分步暂停 · 续跑检查]
-上一步在没有发出任何工具调用的情况下就要结束了。
-如果有没做完的工作，就在这条回复里立刻继续：说明你接着要做的事，并发出对应的工具调用。
-如果原任务确实已经全部做完，直接用文字给出结论并写明「任务已完成」——
-不要为了继续而继续，也不要凭空造一个步骤出来。
+上一步未发出工具调用就要结束了。原任务未完成，本条回复立即说明接着做什么，并发出对应工具调用；对照初始「{{initialGoal}}」与当前长期「{{currentGoal}}」，别跑偏。
+确实全部做完，直接纯文字结论并写「任务已完成」，不要硬凑步骤。
 ```
+
+模板 148 字（v0.5.x 为 147 字），其中 `{{initialGoal}}` / `{{currentGoal}}` 由 `goalAnchors(agent, messages, events)` 填入（v0.6.0）。`turn-stopping` 里所有判据与这两个锚点**共用同一份会话快照**：`deriveMessages()` 与 `snapshotEvents()` 按需惰性读取、每次 `turn-stopping` 至多各读一遍；开关关闭 / 已取消 / 子智能体等前置闸门先放手时，两者一次都不读（v0.6.0 整体协调）。
 
 ## 想彻底不要这个行为
 
@@ -305,7 +323,7 @@ const COMPLETION_MARKERS = [
 - 判定逻辑：`lib/index.js` 的 `shouldAutoResume()`、`RESUME_PROMPT`、`agent/turn-stopping` 监听
 - 提示词：`lib/index.js` 的 `DEFAULT_PROMPT`
 - 设置页控件：`lib/client.js`（`autoResume` 开关 与 `maxAutoResumesPerTurn` 数字框）
-- 测试：`test/index.test.mjs` 第 12 组（12a–12u，含 12q2 开头宣告），覆盖七条刹车、配额耗尽、换轮重置、与 steer 抛错、`endedWithToolCall` 与 `declaredComplete` 的直测、两个判据共用同一份会话快照、没有 agent 时不串号；第 13 组是「不改下游决策」的契约测试（`startsRequestSeries` / 未知字段必须原样保留、不就地修改下游对象、不干预时返回同一对象）；第 14 组（14a/14b/14c）是 v0.5.0 的空回复崩溃：`blankEnding` 直测 10 条、`shouldAutoResume` 的放宽与"其它刹车仍然优先"10 条、以及端到端 2 条（崩溃真 steer、正常收尾不 steer）
+- 测试：`test/index.test.mjs` 第 12 组（12a–12u，含 12q2 开头宣告），覆盖七条刹车、配额耗尽、换轮重置、与 steer 抛错、`endedWithToolCall` 与 `declaredComplete` 的直测、两个判据共用同一份会话快照、没有 agent 时不串号；第 13 组是「不改下游决策」的契约测试（`startsRequestSeries` / 未知字段必须原样保留、不就地修改下游对象、不干预时返回同一对象）；第 14 组（14a/14b/14c）是 v0.5.0 的空回复崩溃：`blankEnding` 直测 10 条、`shouldAutoResume` 的放宽与"其它刹车仍然优先"10 条、以及端到端 2 条（崩溃真 steer、正常收尾不 steer）；第 15 组是 v0.5.1 回归：否定式收尾与宣告变体、运行时子智能体深度、`lastFinishKind` 与 max-tokens 不续跑（含端到端）；第 16 组是 v0.6.0 的提示词 v3 与目标锚点：模板字数锁定、五字段与防漂移指令、`goalAnchors` 的全部回落与截断、续跑提示带锚点 ≤200 字、以及整体协调后的懒读取与快照共用
 
 ---
 
@@ -319,7 +337,7 @@ const COMPLETION_MARKERS = [
 
 **Fix 2 (hard backstop).** Listen on `agent/turn-stopping`. The driver awaits that event *before* re-checking whether `next-step` is empty, so a `steer()` from the listener keeps the turn open — documented as "can be kept open by steering".
 
-**Six brakes (plus one crash exception), all defaulting to "let it end":**
+**Seven brakes (plus one crash exception), all defaulting to "let it end":**
 1. Only rescue when the turn stopped exactly on the checkpoint step (the shape seen in all 14/14 stops of the diagnostic sample) — **or** when the closing step is a blank reply, see brake 1b.
 1b. A blank final reply (no `text`, no `tool-call` inside the last assistant message) is a crash, not a finish, so the step-distance rule is waived for it (v0.5.0). Real incident `session-05a78471`: the model emitted tool-call syntax as reasoning, the driver saw zero tool calls and marked the turn `completed` at step 391 while the checkpoint was at step 380. Measured on 716 real turn endings, `blankEnding()` fires 40 times: 39 are user aborts (already stopped by brake 3) and 1 is that crash — **zero false positives**. Widening the distance instead would need K=12 and would misfire on 100 of 137 normal endings (73%), because 32% of normal endings land 7–12 steps past a checkpoint.
 2. At most `maxAutoResumesPerTurn` rescues per turn (default 2; `0` disables), reset each turn.
@@ -327,5 +345,6 @@ const COMPLETION_MARKERS = [
 4. Never touch child agents.
 5. Only rescue a reply that ended **without any tool call** — a tool that called `concludeTurn()`, or a state we cannot read, is left alone.
 6. Back off as soon as the model's closing line says "任务已完成 / all done".
+7. Never rescue a `max-tokens` truncation (v0.5.1): read the final `finish.reason.kind` from the last `assistant/message` / `assistant/attempt` stream; a truncated reply is neither "finished speaking" nor a blank-reply crash.
 
 The resume prompt is a hard-coded constant, deliberately not configurable, because it carries the "this is genuinely finished" exit that keeps the loop from becoming endless.

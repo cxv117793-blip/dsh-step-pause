@@ -95,11 +95,30 @@ new Function(fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8
 assert.ok(exported, 'client.js 没有导出任何东西')
 
 // ── 假 ctx ────────────────────────────────────────────────────────────
+const DEFAULTS = {
+  enabled: true,
+  everyNSteps: 20,
+  maxReportsPerTurn: 0,
+  autoResume: true,
+  maxAutoResumesPerTurn: 2,
+  mainAgentOnly: true,
+  showPromptInChat: false
+}
+
+/** 模拟 Host 对 unset 的处理：有 schema 默认值的键回落到默认值，其余键消失。 */
+function afterUnset(value, key) {
+  const nextValue = { ...value }
+  if (Object.prototype.hasOwnProperty.call(DEFAULTS, key)) nextValue[key] = DEFAULTS[key]
+  else delete nextValue[key]
+  return nextValue
+}
+
 let registeredSlot = null
 const formController = {
   snapshot: null,
   subscribers: [],
   calls: [],
+  failNext: false,
   getSnapshot() {
     return this.snapshot
   },
@@ -118,6 +137,19 @@ const formController = {
   },
   async mutate(ops, revision) {
     this.calls.push({ kind: 'mutate', ops, revision })
+    if (this.failNext) {
+      this.failNext = false
+      // 模拟写入失败后 Host 侧 recover() 重新读取：revision 变化，值以 Host 为准。
+      this.bump({})
+      return false
+    }
+    let nextValue = { ...this.snapshot.value }
+    for (const op of ops) {
+      const key = op.path[0]
+      if (op.op === 'set') nextValue[key] = op.value
+      else if (op.op === 'unset') nextValue = afterUnset(nextValue, key)
+    }
+    this.bump({ value: nextValue })
     return true
   },
   async unset(key) {
@@ -125,9 +157,7 @@ const formController = {
     // 真实 Host 的 unset 会推动 revision —— 这正是缺陷 1 的触发条件：
     // 如果不占用 inFlight，revision 变化的 effect 会把别处草稿清掉。
     // 假实现必须复刻这一步，否则那条用例永远绿、等于没测。
-    const nextValue = { ...this.snapshot.value }
-    delete nextValue[key]
-    this.bump({ value: nextValue })
+    this.bump({ value: afterUnset(this.snapshot.value, key) })
     return true
   }
 }
@@ -225,19 +255,12 @@ function setSnapshot(patch = {}) {
   hooks.cursor = 0
   formController.calls.length = 0
   formController.subscribers.length = 0
+  formController.failNext = false
   formController.snapshot = {
     status: 'ready',
     writable: true,
     revision: 0,
-    value: {
-      enabled: true,
-      everyNSteps: 20,
-      maxReportsPerTurn: 0,
-      autoResume: true,
-      maxAutoResumesPerTurn: 2,
-      mainAgentOnly: true,
-      showPromptInChat: false
-    },
+    value: { ...DEFAULTS },
     user: {},
     ...patch
   }
@@ -357,9 +380,112 @@ check('输入非法文本时不在草稿里写 NaN', () => {
   assert.equal(numBox('20').props.value, 'abc')
 })
 
+check('输入非法文本时保存被禁用，保存内容仍不含 NaN', async () => {
+  setSnapshot()
+  // 同时改了 prompt：草稿非空（dirty 为真），此时非法数字必须单独把保存按下去。
+  promptArea().props.onChange({ target: { value: '改过的提示词' } })
+  root = renderRoot()
+  numBox('20').props.onChange({ target: { value: 'abc' } })
+  root = renderRoot()
+  assert.equal(byText('save').props.disabled, true, '原文非法时不该允许保存')
+  // 失焦后文本归一化回真实值，草稿里没有这次输入。
+  numBox('20').props.onBlur()
+  root = renderRoot()
+  assert.equal(numBox('20').props.value, '20', '非法输入失焦后应回到真实值 20')
+  assert.equal(promptArea().props.value, '改过的提示词', '别处的草稿应保留')
+  assert.equal(byText('save').props.disabled, false, '非法框归位后，剩下的有效修改可以保存')
+})
+
+check('已覆盖的 prompt 有恢复默认入口，点它发 unset 并回到默认文案', async () => {
+  setSnapshot({
+    value: { ...DEFAULTS, prompt: '自定义提示词' },
+    user: { prompt: '自定义提示词' }
+  })
+  assert.equal(resetButtons().length, 1, 'prompt 被覆盖时应有恢复默认按钮')
+  formController.calls.length = 0
+  await resetButtons()[0].props.onClick()
+  assert.equal(formController.calls[0].kind, 'unset')
+  assert.equal(formController.calls[0].key, 'prompt')
+})
+
 check('没改动时保存按钮是禁用的', () => {
   setSnapshot()
   assert.equal(byText('save').props.disabled, true, '未改动时保存应禁用')
+})
+
+check('重置已编辑的数字字段：界面回到默认值且保存按钮禁用', async () => {
+  setSnapshot({ value: { ...DEFAULTS, everyNSteps: 40 }, user: { everyNSteps: 40 } })
+  numBox('20').props.onChange({ target: { value: '50' } })
+  root = renderRoot()
+  assert.equal(numBox('20').props.value, '50', '输入后应显示 50')
+  formController.calls.length = 0
+  await resetButtons()[0].props.onClick()
+  root = renderRoot()
+  assert.equal(numBox('20').props.value, '20', '重置后应显示回落的默认值 20，而不是草稿里的旧值 50')
+  assert.equal(byText('save').props.disabled, true, '重置后没有未保存修改，保存应禁用')
+  assert.equal(byText('discard').props.disabled, true, '重置后也没有可撤销的修改')
+})
+
+check('重置已编辑的开关：草稿一并撤销，不把旧值写回去', async () => {
+  setSnapshot({ value: { ...DEFAULTS, enabled: false }, user: { enabled: false } })
+  const switches = () => buttons().filter((b) => b.props.role === 'switch')
+  // enabled 是第一个开关；当前 base=false。先打开（草稿 true），再关掉（草稿 false）。
+  switches()[0].props.onClick()
+  root = renderRoot()
+  assert.equal(switches()[0].props['aria-checked'], true)
+  switches()[0].props.onClick()
+  root = renderRoot()
+  assert.equal(switches()[0].props['aria-checked'], false)
+  formController.calls.length = 0
+  await resetButtons()[0].props.onClick()
+  root = renderRoot()
+  assert.equal(switches()[0].props['aria-checked'], true, '恢复默认后应显示 schema 默认值 true，而不是草稿里的 false')
+  assert.equal(byText('save').props.disabled, true, '重置后保存应禁用')
+})
+
+check('外部更新了别的字段时保存：只提交本地改过的字段，不覆盖外部更新', async () => {
+  setSnapshot()
+  promptArea().props.onChange({ target: { value: '本地写的提示词' } })
+  root = renderRoot()
+  formController.bump({ value: { ...formController.snapshot.value, everyNSteps: 25 }, user: { everyNSteps: 25 } })
+  root = renderRoot()
+  assert.equal(promptArea().props.value, '本地写的提示词', '本地草稿应保留')
+  formController.calls.length = 0
+  await byText('save').props.onClick()
+  const m = formController.calls.find((c) => c.kind === 'mutate')
+  assert.ok(m, '保存应调用 mutate')
+  assert.deepEqual(
+    m.ops.map((o) => o.path[0]),
+    ['prompt'],
+    '只应提交 prompt；把外部改的 everyNSteps 用旧草稿覆盖回去就错了：' + JSON.stringify(m.ops)
+  )
+})
+
+check('保存成功后数字框显示真正保存的值，而不是被夹紧前的原文', async () => {
+  setSnapshot()
+  numBox('20').props.onChange({ target: { value: '99999' } })
+  root = renderRoot()
+  assert.equal(numBox('20').props.value, '99999', '输入时显示原文')
+  formController.calls.length = 0
+  await byText('save').props.onClick()
+  const m = formController.calls.find((c) => c.kind === 'mutate')
+  assert.ok(m, '保存应调用 mutate')
+  const op = m.ops.find((o) => o.path[0] === 'everyNSteps')
+  assert.ok(op && op.op === 'set' && op.value === 500, '应写入夹紧后的 500，实际 ' + JSON.stringify(op))
+  root = renderRoot()
+  assert.equal(numBox('20').props.value, '500', '保存后应显示真正保存的 500，而不是原文 99999')
+})
+
+check('保存失败后即使 revision 变化也保留失败提示', async () => {
+  setSnapshot()
+  promptArea().props.onChange({ target: { value: '会保存失败的提示词' } })
+  root = renderRoot()
+  formController.failNext = true
+  await byText('save').props.onClick()
+  root = renderRoot()
+  const alerts = findAll(root, (n) => n.props?.role === 'alert')
+  assert.equal(alerts.length, 1, '失败提示应仍在，实际节点：' + root.props.children.map((c) => c?.type).join(','))
+  assert.equal(promptArea().props.value, '会保存失败的提示词', '失败后草稿应保留')
 })
 
 // ── 汇总 ───────────────────────────────────────────────────────────────
