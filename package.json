@@ -38,7 +38,7 @@
   ],
   "scripts": {
     "test": "node test/index.test.mjs && node test/client.test.mjs",
-    "test:mutations": "node test/verify-client-mutations.mjs"
+    "test:mutations": "node test/verify-client-mutations.mjs && node test/verify-server-mutations.mjs"
   },
   "keywords": [
     "dsh",

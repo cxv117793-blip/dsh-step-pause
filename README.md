@@ -14,17 +14,19 @@
 长任务跑到第 30、40 步，你往往不知道它在干什么、卡在哪、还要多久。这个插件按固定节奏
 把进度**主动说出来**：正在做什么 / 已完成什么 / 接下来做什么 / 卡点 —— 然后接着干。
 
-它已经在本机的 **276 个真实会话、32,349 个模型步骤**里跑了 **623 次检查点**，
-「说完就停」的比例从 **4.7%（v0.4.5 之前的系列式提示）降到 0%（v0.4.5 起的一次性检查点）**，
+在本机快照（2026-10-30）的 **276 个真实会话、32,349 个模型步骤**里跑了 **623 次检查点**；
+2026-12-15 复跑已增长到 **471 个会话、53,573 步、1,226 次注入**。「说完就停」的比例从
+**4.7%（v0.4.5 之前的系列式提示）降到 0.2%（v0.4.5–v0.5.x 的一次性检查点，889 次里 2 次）**，
 每次检查点约 **0.3 分钱**（含它之后被反复重读的那部分）。
 数据来自会话日志逐帧解码，不是估算 —— 附录见 [实测数据](#实测数据本机跑出来的数字)。
 
 ```text
 进度小结（第 40 步）：
-1. 正在做什么：给设置页补上表格导出的失败重试
-2. 已完成什么：定位到 retry 没有重置 backoff；改了 3 处；单测补了 2 组
-3. 接下来做什么：跑全量测试，然后提交
-4. 卡点：无
+在做｜给设置页补上表格导出的失败重试
+已做｜定位到 retry 没有重置 backoff；改了 3 处；单测补了 2 组
+下一步｜跑全量测试，然后提交
+卡点｜无
+目标核对｜一致
 ```
 
 ![设置 → 步数暂停：八个字段都带说明与草稿态](docs/config-page.png)
@@ -37,7 +39,7 @@
 |---|---|
 | 会不会多花一次模型调用？ | **不会**。消息追加进**本步**的输入批次，汇报和后续动作在同一次响应里完成，不产生额外回合 |
 | 会不会停下来等我点确认？ | **不会**。没有任何 `wait` / `ask` 语义，写完自己接着干 |
-| 那它会不会"说完就停"？ | 会有概率：没有工具调用的回复会让这一轮结束。按提示词代次实测：**中期版 4.7%**（299 次里 14 次），**v0.4.5 起的一次性检查点 0%**（303 次里 0 次）。另有「回合关闭前自动拉回」兜底，见 [docs/auto-resume.md](docs/auto-resume.md) |
+| 那它会不会"说完就停"？ | 会有概率：没有工具调用的回复会让这一轮结束。按提示词代次实测：**中期版 4.7%**（299 次里 14 次），**v0.4.5 起的一次性检查点 0.2%**（889 次里 2 次；2026-12-15 复跑，v0.6.0 新模板尚无样本）。另有「回合关闭前自动拉回」兜底，见 [docs/auto-resume.md](docs/auto-resume.md) |
 | 会不会打断正在跑的工具？ | **也不会**，但代价是：一次 3 分钟的 `npm test` 期间它什么都说不了（它挂在两次思考之间的边界上） |
 | 会不会污染子任务？ | **默认不会**。`mainAgentOnly: true` 时子智能体一次都不注入（v0.3.0 起 header 读不到也**不注入**） |
 | 会不会把对话刷爆？ | 有 `maxReportsPerTurn` 兜底；提示词原文默认**隐藏**，对话里只留你写的进度小结 |
@@ -122,7 +124,7 @@ https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.6.0/dsh-st
 | `showPromptInChat` | `false` | 是否在对话里显示这段提示词原文。默认隐藏，只留你的进度小结；不影响模型收到指令 |
 | `mainAgentOnly` | `true` | 只在主智能体里汇报，子智能体一律不汇报。默认开：避免并行子任务各报一份 |
 | `autoResume` | `true` | 汇报完这一轮就此结束时，在回合关闭前塞一条续跑提示把它拉回来（见下） |
-| `maxAutoResumesPerTurn` | `2` | 每轮最多自动续跑几次；`0` 等于关掉自动续跑。防「对话停不下来」的硬上限。**实测从未触发过第二次，见下文** |
+| `maxAutoResumesPerTurn` | `2` | 每轮最多自动续跑几次；`0` 等于关掉自动续跑。防「对话停不下来」的硬上限。**实测绝大多数轮次最多 1 次；已有 1 个轮次用到第 2 档，见下文** |
 
 改动**保存即生效，不用重启**：字段声明为 `volatile()`，主机每一步都重新读值。
 保存会写进当前 profile 的 `cordis.patch.yml`：
@@ -159,8 +161,8 @@ https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.6.0/dsh-st
   - 最长各 60 字，超出截断加省略号；换行压成单行。读不到会话历史时回落到「未记录 / 同初始」，**绝不抛错、不新增模型调用、不写任何文件**。
   - **只提醒、不拦截**：插件不会读取后修改会话，也不判断模型有没有汇报；它把「初始目标 vs 当前长期目标」放进每 N 步与续跑的提示里，并写明「一致写一致；不一致用一句说明：用户改向照办，自己偏航立即拉回」——把用户有意改向与自己跑偏区分开，正是防目标漂移的关键。
   - **不拿最近一条人类消息当当前目标**：真实日志里那是「继续」「重启完了」这类短确认或临时 Bug 报告，当长期目标会误导模型。
-- **续跑提示同步**：仍不可配置；模板 148 字（旧 147 字，结构更紧、信息更多），带同一对目标锚点，签名 `[自动 · 分步暂停 · 续跑检查]` 不变（真实日志统计脚本靠它识别）。
-- **实测字数**（含两个占位符渲染后）：无结构化 goal 时约 256–311 字；两个 60 字目标时 368 字——任何情况下都短于 v0.5.x 的 414 字模板。
+- **续跑提示同步**：仍不可配置；模板 146 字（旧 147 字），带同一对目标锚点，签名 `[自动 · 分步暂停 · 续跑检查]` 不变（真实日志统计脚本靠它识别）。
+- **实测字数**（含两个占位符渲染后）：没有任何目标数据时 254 字，有 60 字目标时 291–311 字，两个 60 字目标全满时 368 字——任何情况下都短于 v0.5.x 的 414 字模板。
 - 旧的 `{{step}} {{every}} {{turn}}` 占位符与自定义 `prompt` 的存量配置行为完全兼容（不使用新占位符时不读会话历史，零额外开销）。
 
 ## 工作原理
@@ -227,8 +229,13 @@ node.kind !== "context" || node.data.content.some(b => b.type === "tool-addition
 > 单价来源：[DeepSeek 官方价格页](https://api-docs.deepseek.com/zh-cn/quick_start/pricing)（2026-10 快照）：
 > 缓存命中输入 **0.02** / 未命中输入 **1.00** / 输出 **4.00** 元每百万 token。
 
-**换个更好记的说法**：默认 N=20 时，**一千步大约一毛五**（¥0.15）；
-把 N 砍到 10 翻倍到 ¥0.32，调到 30 降到 ¥0.10。哪怕每步都汇报，1000 步也就 ¥3.3 上下。
+**换个更好记的说法**：默认 N=20 时，**200 步一次会话约 3 分钱**（¥0.030）；按比例线性外推到
+一千步约 ¥0.15（表里的「千步折算」列），而 [docs/cost.md](docs/cost.md) 按 1,000 步长会话把连带重读做成
+二次项另算出 **¥0.43**——两个数口径不同，以该文的保守为准。调到 N=30，200 步整场降到 ¥0.020。
+哪怕每步都汇报，200 步也就 ¥0.66 上下。
+
+> 注：上表用的是 2026-10 的 51 会话快照；2026-12-15 用 `tools/n-scaling-report.mjs` 重跑，样本变为 133 个含注入会话 / 1,227 次注入，
+> 当前常数 P=351、R=453；该脚本的 OLS 读数异常（B 算出 0 并被截断），重跑结果**不能**直接替代上表，见「实测数据」脚注。
 
 - **N=10 → N=20：省 52.6%**；**N=20 → N=40：省 55.6%**；**N=10 → N=30：省 70.0%**。
 - 占全部成本的其实是**连带重读**：一条汇报写完之后，它在历史里留到会话结束，
@@ -243,7 +250,7 @@ node.kind !== "context" || node.data.content.some(b => b.type === "tool-addition
 
 | 常数 | 数值 | 含义 |
 | --- | --- | --- |
-| P | **265 token**（p25 182 / p75 351） | 注入的提示词本身 |
+| P | **265 token**（p25 181 / p75 351） | 注入的提示词本身 |
 | R | **430 token**（p25 339 / p75 629） | 模型为它写的汇报输出 |
 | B | **675 token** | 一条已归档汇报，之后每一步还要多背的量 |
 
@@ -306,28 +313,28 @@ node tools/n-scaling-report.mjs --n=10,20,40 --markdown
 
 再往上调只在一种情况下合理：你的活儿确实都是几百步的长跑。那时 N=30 依然有足够覆盖率，且开销再降 37%。
 
-### `maxAutoResumesPerTurn = 2`：实测从未用到第二次
+### `maxAutoResumesPerTurn = 2`：实测只有 1 个轮次用到过第二次
 
 自动续跑是「模型汇报完就停下来不再干活」时的兜底。它到底会被用到几次，本机数据给了明确答案：
 
 | 指标 | 实测值 |
 | --- | --- |
-| 检查点总数 | 577 |
+| 检查点总数（2026-10-30 快照） | 577 |
 | 其中「说了就停」 | 14（合计 2.4%；按提示词代次拆开看见下） |
-| 实际触发续跑 | **3 次（0.52%）** |
-| 触发续跑且**真的继续调工具** | **3 / 3**（没有一次是白跑） |
-| 单轮最多触发几次 | **1 次** |
+| 实际触发续跑（2026-12-15 复跑，471 个会话） | **20 次**（1188 个检查点） |
+| 触发续跑且**之后出现了新的模型回复或工具调用** | **19 / 20** |
+| 单轮最多触发几次 | **2 次**（18 个轮次各 1 次，1 个轮次 2 次） |
 
-- 频次：每 1000 个检查点约 **5 次**。
-- 单次成本 ≈ **¥0.0038**（追加 120 token 未命中 + 97,279 token 命中 + 输出 430 token）。
-- 最坏情况：上限 1 → 每轮最多 ¥0.0038（100 轮 ¥0.38）；上限 2 → ¥0.0076（¥0.76）。
+- 频次（2026-12-15 复跑）：20 / 1,188 个检查点 ≈ 每 1,000 个检查点 **17 次**；说停 16 次。
+- 单次成本 ≈ **¥0.0038**（2026-10-30 快照的边际估算：追加 120 token 未命中 + 97,279 token 命中 + 430 输出；不是逐条账单）。
+- 最坏情况（每个续跑按同一估算且用满额度）：上限 1 → 每轮最多 ¥0.0038（100 轮 ¥0.38）；上限 2 → ¥0.0076（¥0.76）。
 
-> 「说了就停」这 14 次全部发生在旧版提示词上：**中期版 14/299 = 4.7%，v0.4.5 起的一次性检查点 0/303 = 0%**。
-> 也就是说现在的版本里这件事基本不再发生，续跑纯属保险。
+> 2026-12-15 复跑：1188 个检查点里「说了就停」16 次（1.3%）。按代次：**中期版 14/299 = 4.7%，v0.4.5 起的一次性检查点 2/889 = 0.2%**，
+> v0.6.0 新模板暂无样本。也就是说现在的版本里这件事很少发生，续跑纯属保险。
 
-**结论**：默认 `2` 已经偏保守了——真实数据里一次都没用到第二档。
-但**不建议**改成 1：那 3 次里如果有一次是模型停在了半步上，第二次机会就是唯一的救命绳；
-而多留一档的最坏代价只有**每轮 4 分钱**。所以 `2` 是「用不到但留着不心疼」的值。
+**结论**：默认 `2` 是偏保守的值——471 个会话里只有 1 个轮次真的用到了第二档。
+但**不建议**改成 1：那个用到第二档的轮次说明第二次机会不是摆设；
+而多留一档的最坏代价只有**每轮不到 1 分钱**（见下一条）。所以 `2` 是「几乎用不到但留着不心疼」的值。
 把它设成 3 以上没有数据支撑，纯粹是在为不存在的场景付费。
 
 
@@ -344,16 +351,16 @@ node tools/n-scaling-report.mjs --n=10,20,40 --markdown
 | 累计模型步骤 | **32,349 步** | 所有会话的 `step/end` 计数 |
 | 自动插入的检查点 | **623 次**（620 次进度 + 3 次续跑），分布在 **43 个**会话 | `source.kind === 'step-pause'` 或注入前缀 |
 | 单个会话最多 | 3,290 步 / 133 次汇报 | `session-f02b9f10…` |
-| 「说完就停」比例 | **602 个检查点 / 14 次 = 2.3%**；按提示词代次拆分：中期版 **4.7%**（14/299）→ v0.4.5 起 **0%**（0/303） | `test/verify-autoresume-real.mjs` |
-| 自动续跑触发 | **3 次，3 次都真的继续干活** | 同上 |
-| 注入提示开销 | **265 token / 条**（p25 182 / p75 351） | 即成本节的常数 P |
+| 「说完就停」比例 | **2026-10-30 快照：602 个检查点 / 14 次 = 2.3%**（中期版 14/299 → v0.4.5 起 0/303）；**2026-12-15 复跑：1188 个检查点 / 16 次 = 1.3%**（中期版 14/299 → v0.4.5 起 2/889） | `test/verify-autoresume-real.mjs` |
+| 自动续跑触发 | **2026-12-15 复跑：20 次，19 次之后出现了新的模型回复或工具调用**（2026-10-30 快照是 3 次） | 同上 |
+| 注入提示开销 | **265 token / 条**（p25 181 / p75 351） | 即成本节的常数 P；2026-12-15 用 `n-scaling-report` 复跑 P=351、R=453（口径含 v3 与旧模板混合，未单列） |
 | 完成宣告识别 | 252 条纯文本收尾里判出 **9 条（3.6%）**，逐条核过都是真交付 | `declaredComplete` 回归（v0.4.9 重测） |
 | 提示词刷屏（v0.4.5 起） | 隔离真机 5 轮：模型自述的「进度（第 N 步）」从 **52 条降到 0 条** | 同一提示词只写一次 |
 
 > 这一整张表由 `node tools/snapshot.mjs` 一次扫描产出（JSON 输出，可直接对拍）。
 > 以前这些数字是几个脚本各扫一遍再手抄进文档，快照时间一错就自相矛盾——v0.4.9 把它收敛成一个工具。
 
-三个可以直接复现的脚本：
+四个可以直接复现的脚本：
 
 ```bash
 node tools/snapshot.mjs                # 上面整张表：会话/步骤/检查点/子智能体
@@ -363,7 +370,7 @@ node test/verify-autoresume-real.mjs   # 「说完就停」比例与续跑触发
 ```
 
 > **为什么这一节和成本节的注入次数对不上。**
-> 两节都是 623 次：成本节只算能配上用量记录的注入，结果正好一致，不用再解释差异。
+> 2026-10-30 快照时两节都是 623 次：成本节只算能配上用量记录的注入，结果正好一致。
 > 会话日志在你用的时候一直在增长，任何写死的数字都会过期。
 > 每个数都是同一时刻的全量快照，你重跑就会得到更大的样本。
 >
@@ -371,6 +378,12 @@ node test/verify-autoresume-real.mjs   # 「说完就停」比例与续跑触发
 > 因为要算「每一步多背多少 token」必须同时有 prompt 用量；
 > 这一节统计的是**所有**注入（43 个会话 / 623 次）。
 > 两个口径不同，数字接近但不是同一个集合。
+>
+> **2026-12-15 复跑**：`tools/snapshot.mjs` 给出 471 个会话 / 53,573 步 / 1,226 次注入（1,206 进度 + 20 续跑）/
+> 120 个含注入会话；`verify-subagent-real.mjs` 给出 185 子智能体 + 286 主智能体；
+> `verify-autoresume-real.mjs` 给出 1,188 个检查点 / 16 次说停 / 20 次续跑（19 次之后出现新回复或工具调用）。
+> `tools/n-scaling-report.mjs --steps=1000 --n=20` 本次复跑的 OLS 读数异常（B 被截断为 0 且校验文案仍打印「互相印证」），
+> 上面成本表的 P/R/B 仍为 2026-10-30 快照值；v0.6.0 提示词 v3 的 token 数尚无独立实测。
 
 ## 兼容性
 
@@ -459,13 +472,13 @@ billion-context: import failed: client-modules: could not load "billion-context"
 计数状态按 `payload.agent` 用 `WeakMap` 分开存，**每个子 agent 一套**。
 
 **默认已缓解**：`mainAgentOnly: true` 让子智能体一次都不汇报，只有你直接对话的主智能体出小结。
-判定走两道判据，任一能给出确定答案就用它：
+判定走三道判据，任一能给出确定答案就用它：
 
 1. **会话 header**（`agent.session.header`）里的 `origin === 'subagent'`（`dsh-subagent`
    创建子会话时写入）或 `delegationDepth > 0`——两者任一成立即视为子智能体。
    **不把非空 `parentSession` 当作依据**：用户手动 fork 出来的会话也有 `parentSession`，
-   但它属于你自己会话的主智能体。本机 226 个真实会话日志验证过：111 个真子智能体
-   全部满足前两个字段之一，3 个 fork 会话则是 `origin=undefined` / `delegationDepth=0`，
+   但它属于你自己会话的主智能体。v0.5.1 复跑 **471 个真实会话**：**185 个真子智能体**
+   全部满足前两个字段之一，5 个 fork 会话则是 `origin=undefined` / `delegationDepth=0`，
    按 `parentSession` 兜底会把它们误判成子智能体、导致分叉会话里永远不再汇报。
 2. **运行时深度**（`agent.options.subagentDepth > 0`）——DSH 0.3.x 起 `dsh-subagent`
    把子智能体深度写在运行时选项上（`delegationDepthOf(agent) = max(header.delegationDepth ?? 0, options.subagentDepth ?? 0)`），
@@ -508,8 +521,7 @@ v0.2.1 在 header 缺失时保守回退为「主智能体」，于是任何没�
 #### 8. 自动续跑会在你正要停的时候把轮次拉回来
 
 `autoResume: true`（默认开）时，如果这一轮**恰好结束在刚汇报完的那一步**，插件会在回合关闭前
-往里塞一条续跑提示，把这一轮重新拉起来。这是为了治"说了就停"（按代次实测：中期版 **4.7%**、v0.4.5 起 **0%**；
-在有停止的样本里，14 次停止 **14 次全部**落在注入提示词的那一步，详见
+往里塞一条续跑提示，把这一轮重新拉起来。这是为了治"说了就停"（按代次实测：中期版 **4.7%**、v0.4.5 起的一次性检查点 **0.2%**（2/889）；v0.5.0 之前的有停止样本里，14 次停止 **14 次全部**落在注入提示词的那一步，详见
 [docs/auto-resume.md](docs/auto-resume.md)）。
 
 它确实是在跟用户抢方向盘，所以有七道刹车（外加一条针对崩溃的例外），任何一条不满足就放手：
@@ -603,7 +615,7 @@ header 缺失时靠运行时归属兜底 + 注册表判不了/抛错时不误伤
 优先且 `clear` 后回落「同初始」、60 字截断不劈坏 emoji、多行压单行、各种抛错回落占位文本、
 端到端注入内容带两个锚点、结构化 goal 被编辑后同时出现「最初」与「现在」、自定义模板不用占位符时零读取、
 续跑提示带锚点且 ≤200 字）、
-**两个判据共用一份会话快照**（一次 `turn-stopping` 只翻一遍历史、传了快照就不再问 session）、
+**所有判据共用会话快照**（v0.6.0 起 `deriveMessages()` 与 `snapshotEvents()` 按需惰性读取、一次 `turn-stopping` 各至多读一遍；开关关闭 / 已取消时两者一次都不读，见 16g）、
 **没有 agent 的步骤不串号**、
 **不改下游决策的其它字段**（`startsRequestSeries` 与未知字段原样保留、不就地改下游对象、
 不干预时原样返回同一个对象））。
@@ -619,14 +631,14 @@ header 缺失时靠运行时归属兜底 + 注册表判不了/抛错时不误伤
 临时改回旧行为再跑一遍测试，只有对应用例变红才算守住。当前 11 处被守住、1 处是冗余兜底
 （`resetKey` 的 `inFlight` 与 `draftRef` 守卫互相覆盖，单独撤掉观察不到，组合撤掉才有反应，
 所以另有一条组合用例）、0 处漏测。服务端同理有 `test/verify-server-mutations.mjs`，把 v0.5.1
-的七处服务端修复逐个改回旧行为，7/7 被对应用例捕获。
+的七处服务端修复逐个改回旧行为，外加 v0.6.0 的懒读取改造，**8/8** 被对应用例捕获。
 
 另有 `test/verify-subagent-real.mjs`：只读扫描本机真实会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`），
-用真实 header 调用插件里的 `isSubagent` 断言判定结果，避免用假数据自证。当前样本 276 个会话
-（130 个真子智能体 / 4 个 fork / 其余主智能体）全部通过。
+用真实 header 调用插件里的 `isSubagent` 断言判定结果，避免用假数据自证。当前样本 **471 个会话**
+（**185 个真子智能体 / 5 个 fork / 其余 286 个主智能体**）全部通过。
 
 还有 `test/verify-autoresume-real.mjs`：同样只读扫本机日志，统计「说了就停」的实际比例
-（截至写稿时 602 个检查点里 14 次，2.3%；按提示词代次拆分：中期版 4.7%、v0.4.5 起 0%；样本随日志增长会变）并统计自动续跑触发了几次、触发后这一轮是否真的继续干活。
+（2026-12-15 复跑：1188 个检查点里 16 次，1.3%；按提示词代次拆分：中期版 14/299 = 4.7%、v0.4.5–v0.5.x 2/889 = 0.2%；样本随日志增长会变）并统计自动续跑触发了几次（20 次，19 次之后出现了新的模型回复或工具调用）。
 **它只统计已经发生过的事**——刚升级完看到「自动续跑触发：0」是正常的，那说明新版本还没跑到过
 一个会停的检查点。
 
@@ -641,7 +653,7 @@ dsh-step-pause/
 ├── test/index.test.mjs        # 主机离线行为测试（48 组断言）
 ├── test/client.test.mjs       # 客户端配置页测试（17 条断言，最小 React 运行时）
 ├── test/verify-client-mutations.mjs  # 客户端变异测试：确认上面那些用例真的会红
-├── test/verify-server-mutations.mjs  # 服务端变异测试：v0.5.1 七处修复逐条验证
+├── test/verify-server-mutations.mjs  # 服务端变异测试：v0.5.1 七处修复 + v0.6.0 懒读取，8/8 捕获
 ├── test/verify-subagent-real.mjs  # 用本机真实会话日志验证子智能体判定
 ├── docs/config-page.png       # 实测截图
 ├── docs/cost.md               # N 越大越省：实测证据与定价换算
@@ -681,21 +693,26 @@ it), main agent only (subagents never receive it), and a per-turn cap you can se
 
 **Auto-resume.** A reply with no tool call ends the turn — and a "just write 5-10 lines of progress"
 reply is exactly that, so it used to stop. Measured by prompt generation: **4.7%** on the
-mid-generation prompt (14 of 299 checkpoints) and **0%** on the one-shot checkpoint introduced in
-v0.4.5 (0 of 303). Every observed stop landed on the injected step.
-Two layers fix it: the prompt now also demands a real tool call in the same reply, and a
+mid-generation prompt (14 of 299 checkpoints) and **0.2%** on the one-shot checkpoint introduced in
+v0.4.5 (2 of 889; 2026-12-15 rerun). In the earlier sample every observed stop landed on the injected step.
+Two layers fix it: the prompt now also demands a real tool call in the same reply, and an
 `agent/turn-stopping` listener steers the turn back open when it stops right on a checkpoint.
-Six brakes keep it from fighting you: only rescue on the checkpoint step, at most
+Since v0.6.0 the prompt is v3 (291 characters, down from 414): it asks for a ≤8-line report on
+five fields — what it is doing, what got done, the next action, blockers, and a goal check
+comparing `{{initialGoal}}` (first structured goal or earliest human message) with
+`{{currentGoal}}` (latest structured goal, or "同初始") so mid-task drift is called out.
+Seven brakes keep it from fighting you: only rescue on the checkpoint step, at most
 `maxAutoResumesPerTurn` rescues per turn (default 2, `0` disables), never revive an aborted turn,
 never touch subagents, only rescue a reply that ended without any tool call (a tool that called
-`concludeTurn()` — or one we cannot read — is left alone), and back off the moment the model says
-"任务已完成 / all done". See [docs/auto-resume.md](docs/auto-resume.md).
+`concludeTurn()` — or one we cannot read — is left alone), back off the moment the model says
+"任务已完成 / all done", and never rescue a `max-tokens` truncation. See [docs/auto-resume.md](docs/auto-resume.md).
 
 **Measured, not estimated.** On this machine, across 276 real session logs (32,349 model steps,
-623 injected checkpoints in 43 sessions), a checkpoint costs about **0.003 CNY** on
+623 injected checkpoints in 43 sessions; 2026-10-30 snapshot), a checkpoint costs about **0.003 CNY** on
 `deepseek-flash` idle pricing — roughly 0.43 CNY per 1,000 steps at the default N=20. The share of
 checkpoints where the model stopped without continuing fell from **4.7%** (the older series-style
-prompt, 299 checkpoints) to **0%** (the one-shot checkpoint, 303 checkpoints). Reproduce with
+prompt, 299 checkpoints) to **0.2%** (2 of 889 one-shot checkpoints; 2026-12-15 rerun: 471 sessions,
+53,573 steps, 1,226 injections). Reproduce with
 `node tools/cost-report.mjs <session.v4.jsonl.zstd>`, `node test/verify-subagent-real.mjs`, and
 `node test/verify-autoresume-real.mjs`.
 

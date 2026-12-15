@@ -293,7 +293,7 @@ v0.5.1 起 `turn-stopping` 读会话事件里末尾一条 `assistant/message` / 
 确实全部做完，直接纯文字结论并写「任务已完成」，不要硬凑步骤。
 ```
 
-模板 148 字（v0.5.x 为 147 字），其中 `{{initialGoal}}` / `{{currentGoal}}` 由 `goalAnchors(agent, messages, events)` 填入（v0.6.0）。`turn-stopping` 里所有判据与这两个锚点**共用同一份会话快照**：`deriveMessages()` 与 `snapshotEvents()` 按需惰性读取、每次 `turn-stopping` 至多各读一遍；开关关闭 / 已取消 / 子智能体等前置闸门先放手时，两者一次都不读（v0.6.0 整体协调）。
+模板 146 字（v0.5.x 为 147 字），其中 `{{initialGoal}}` / `{{currentGoal}}` 由 `goalAnchors(agent, messages, events)` 填入（v0.6.0）。`turn-stopping` 里所有判据与这两个锚点**共用同一份会话快照**：`deriveMessages()` 与 `snapshotEvents()` 按需惰性读取、每次 `turn-stopping` 至多各读一遍；开关关闭 / 已取消 / 子智能体等前置闸门先放手时，两者一次都不读（v0.6.0 整体协调）。
 
 ## 想彻底不要这个行为
 
