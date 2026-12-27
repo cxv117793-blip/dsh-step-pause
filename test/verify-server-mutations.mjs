@@ -1,11 +1,13 @@
 import fs from 'node:fs'
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
-// 服务端变异测试：把 v0.5.1 的每处修复临时改回旧行为，确认对应用例会失败。
+// 服务端变异测试：把每处修复临时改回旧行为，确认对应用例会失败。
 // v0.6.0 起加入整体协调后的懒读取改造：blankEnding 与 finishKind 现在是 turn-stopping
 // 里的 getter，变异对随之更新（不再直接匹配旧的对象字面量）。
-const root = 'D:/ai/deepseek/dsh-step-pause'
-const file = root + '/lib/index.js'
+// 路径从脚本自身位置推导，不写死本机目录，clone 到任何位置都能跑。
+const root = fileURLToPath(new URL('..', import.meta.url))
+const file = fileURLToPath(new URL('../lib/index.js', import.meta.url))
 const original = fs.readFileSync(file, 'utf8')
 
 const mutations = [
@@ -68,6 +70,46 @@ const mutations = [
         },`]],
     expect: 'max-tokens',
   },
+  // ── 测试补强：新增的边界用例同样要做变异验证 ─────────────────────────────
+  {
+    name: '配置容错：纯空白字符串不回落默认（被 Number 成 0 再夹到 2）',
+    edits: [[`  if (typeof value === 'string' && value.trim() === '') return fallback`, `  if (false) return fallback`]],
+    expect: '纯空白字符串',
+  },
+  {
+    name: '配置容错：布尔被 Number 强转成数字',
+    edits: [[`  if (typeof value !== 'number' && typeof value !== 'string') return fallback`, `  if (false) return fallback`]],
+    expect: '布尔',
+  },
+  {
+    name: '配置容错：volatile get() 抛错不再兜底',
+    edits: [[`    try {
+      return value.get()
+    } catch {
+      return undefined
+    }`, `    try {
+      return value.get()
+    } catch (e) {
+      throw e
+    }`]],
+    expect: 'volatile get()',
+  },
+  {
+    name: '目标锚点：clear 不再把当前目标回落为「同初始」',
+    edits: [[`        if (data.operation === 'clear') {
+          currentGoal = undefined
+          continue
+        }`, `        if (false) {
+          currentGoal = undefined
+          continue
+        }`]],
+    expect: 'clear 后 current',
+  },
+  {
+    name: 'lastFinishKind：不认 assistant/attempt 事件',
+    edits: [[`      if (event?.type !== 'assistant/message' && event?.type !== 'assistant/attempt') continue`, `      if (event?.type !== 'assistant/message') continue`]],
+    expect: 'assistant/attempt',
+  },
 ]
 
 const results = []
@@ -82,19 +124,30 @@ try {
     if (!ok) { results.push(['SKIP', m.name + ' — 找不到要替换的源码']); continue }
     fs.writeFileSync(file, mutated)
     let out = ''
+    let exitOk = true
     try {
-      out = execSync('node test/index.test.mjs', { cwd: root, encoding: 'utf8', stdio: 'pipe' })
+      out = execFileSync(process.execPath, ['test/index.test.mjs'], { cwd: root, encoding: 'utf8', stdio: 'pipe' })
     } catch (e) {
-      out = String(e.stdout ?? '') + String(e.stderr ?? '')
+      exitOk = false
+      out = String(e.stdout ?? '')
     }
-    const failed = !/all green\s*$/.test(out.trim())
-    const hit = typeof m.expect === 'string' ? (out.includes(m.expect) || out.includes('AssertionError')) : true
-    results.push([failed && hit ? 'CAUGHT' : 'MISSED', m.name + (failed ? ' → 对应用例变红' : ' → 没有用例失败')])
+    // 只认「命名用例 FAIL 行」：语法错/崩溃导致退出码非 0 但没有 FAIL 行不算守住；
+    // 失败的不是 expect 指定的那个用例也不算守住（旧实现只查 AssertionError，等于白查）。
+    const failedLines = out.split('\n').filter((l) => l.startsWith('FAIL')).map((l) => l.slice(6))
+    const failed = !exitOk && failedLines.length > 0
+    const hit = failedLines.some((l) => (typeof m.expect === 'string' ? l.includes(m.expect) : m.expect.test(l)))
+    const tag = failed && hit ? 'CAUGHT' : failed ? 'WRONG-FAIL' : 'MISSED'
+    results.push([tag, m.name + ' → ' + (failedLines.length ? failedLines.join(' / ') : '没有用例失败')])
   }
 } finally {
   fs.writeFileSync(file, original)
 }
-for (const [st, line] of results) console.log(st.padEnd(8) + line)
+for (const [st, line] of results) console.log(st.padEnd(10) + line)
+const caught = results.filter((r) => r[0] === 'CAUGHT')
 const missed = results.filter((r) => r[0] !== 'CAUGHT')
-console.log(`\n服务端变异：守住 ${results.length - missed.length}/${results.length}`)
-if (missed.length) process.exit(1)
+console.log(`\n服务端变异：守住 ${caught.length}/${results.length}`)
+if (missed.length) {
+  console.log('这些修复撤掉后没有对应用例失败（或失败的不是预期用例），等于没测：')
+  for (const [, line] of missed) console.log('  - ' + line)
+  process.exit(1)
+}

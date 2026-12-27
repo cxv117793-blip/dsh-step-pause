@@ -1,10 +1,12 @@
 import fs from 'node:fs'
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 // 变异测试：把某处修复临时改回旧行为，确认对应用例会失败。
 // 任何一次「改坏了测试还全绿」都说明这条用例是空的。
-const root = 'D:/ai/deepseek/dsh-step-pause'
-const clientPath = root + '/lib/client.js'
+// 路径从脚本自身位置推导，不写死本机目录，clone 到任何位置都能跑。
+const root = fileURLToPath(new URL('..', import.meta.url))
+const clientPath = fileURLToPath(new URL('../lib/client.js', import.meta.url))
 const original = fs.readFileSync(clientPath, 'utf8')
 
 /** 旧版「整份值拷进草稿」的保存循环（用来验证跨字段覆盖那条用例确实有效）。 */
@@ -148,7 +150,7 @@ try {
     fs.writeFileSync(clientPath, mutated)
     let out = ''
     try {
-      out = execSync('node test/client.test.mjs', { cwd: root, encoding: 'utf8', stdio: 'pipe' })
+      out = execFileSync(process.execPath, ['test/client.test.mjs'], { cwd: root, encoding: 'utf8', stdio: 'pipe' })
     } catch (e) {
       out = String(e.stdout ?? '') + String(e.stderr ?? '')
     }

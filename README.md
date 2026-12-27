@@ -3,10 +3,10 @@
 > **每 N 步自动停下来汇报一次进度，说完立刻继续。**
 > 不占额外回合、不等你回复、不生成文档 —— 就几行对话正文。
 
-[![v0.6.0](https://img.shields.io/badge/release-v0.6.0-2ea44f)](https://github.com/cxv117793-blip/dsh-step-pause/releases/latest)
+[![v0.6.1](https://img.shields.io/badge/release-v0.6.1-2ea44f)](https://github.com/cxv117793-blip/dsh-step-pause/releases/latest)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-4d6bfe)](https://github.com/cxv117793-blip/dsh-step-pause#兼容性)
 [![node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-339933)](https://github.com/cxv117793-blip/dsh-step-pause#兼容性)
-[![tests](https://img.shields.io/badge/tests-48%20groups%20%2B%2017%20checks%20green-brightgreen)](https://github.com/cxv117793-blip/dsh-step-pause#开发)
+[![tests](https://img.shields.io/badge/tests-62%20server%20%2B%2017%20client%20green-brightgreen)](https://github.com/cxv117793-blip/dsh-step-pause#开发)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **中文** ｜ [English summary](#english-summary)
@@ -66,7 +66,7 @@ dsh plugin --profile <你的profile> add file:<这个仓库的绝对路径>
 https://github.com/cxv117793-blip/dsh-step-pause/releases/latest/download/dsh-step-pause.tgz
 
 # 带版本号（钉死到某个版本时用）
-https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.6.0/dsh-step-pause-0.6.0.tgz
+https://github.com/cxv117793-blip/dsh-step-pause/releases/download/v0.6.1/dsh-step-pause-0.6.1.tgz
 ```
 
 > 桌面版的安装框支持「npm 包、Git 仓库和本地目录」，把上面这条 URL 粘进去即可。
@@ -560,7 +560,7 @@ v0.2.1 在 header 缺失时保守回退为「主智能体」，于是任何没�
 | 9 | `maxReportsPerTurn` 只按轮计数，不受 `everyNSteps` 变化影响 | 中途把 `everyNSteps` 调小，本轮的计数不会重置，配额仍然按轮算。属设计取舍。 |
 | 9b | 数字框留空 = 回落到默认值 | 清空「每多少步汇报一次」再保存，写的是 `unset`（删掉该键），恢复成 schema 默认的 20，而不是 0。改完后设置页会立刻显示回落后的值。 |
 | 10 | `Boolean("false")` 是 `true` | 手写 `cordis.patch.yml` 时若写成 `enabled: "false"`（带引号的字符串），`Boolean("false") === true`，开关会失效。写裸的 `false` 才对。 |
-| 11 | 测试覆盖不到真实生命周期 | `test/index.test.mjs` 的 `fakeCtx` 只实现了 `on()`，没有 `effect()`/dispose，所以"插件卸载时监听是否干净移除"这条**没有测**（依赖 cordis 的作用域自动 dispose，理论上没问题，但没有测试兜底）。客户端那侧同理：`test/client.test.mjs` 手搓的 React 运行时只覆盖状态逻辑，不覆盖真实 React 的并发渲染与事件系统。 |
+| 11 | 测试覆盖不到真实生命周期 | `test/index.test.mjs` 的 `fakeCtx` 只实现了 `on()`，没有 `effect()`/dispose。现已补「监听器生命周期」用例：用会返回 disposer 的假 ctx 验证插件只通过 `ctx.on` 注册两个监听、调用 disposer 后全部清空、多实例状态互不干扰。但它仍是替身：真实 cordis 的作用域自动 dispose 与真实 React 的并发渲染/事件系统不在离线测试范围内。 |
 | 12 | 兼容性只声明到 `0.3.0-rc.2` | `dsh.compatibility.dshReleases` 写了 `0.2.0-rc.2` / `0.2.1-rc.2` / `0.3.0-rc.2`。更新的 DSH 上如果 `agent/pre-step` 或 `agent/turn-stopping` 的 payload 形状变了，插件**不会报错，只会静默不生效**。 |
 | 13 | 与其它 `agent/pre-step` 监听器的顺序耦合 | 本插件用 `{ prepend: true }` 抢在最外层，先 `await next()` 拿到下游（含 compaction）的决策，再往批次**末尾**追加。如果将来有别的插件也 prepend 并且**不**调 `next()`，本插件会被短路。 |
 | 14 | 短宣告「已完成」只在**行首**算完成 | 模型收尾只写「已完成」时会被认作完成并放手；但「我已完成第一步」这类句中用法不算。若模型把完成宣告写在长句中间，第六道刹车仍会保守地认为「没宣告完成」而续跑一次。属刻意取舍：宁可多跑一次，也不误判正在干活的任务。 |
@@ -592,9 +592,14 @@ v0.2.1 在 header 缺失时保守回退为「主智能体」，于是任何没�
 
 ```bash
 npm install          # 只装 @deepseek-ai/schemastery（dev）
-npm test             # 主机 48 组断言 + 客户端 17 条断言
-npm run test:mutations   # 变异测试：把每处修复改回旧行为，确认用例真的会红
+npm test             # 服务端 62 条命名用例 + 客户端 17 条命名用例（逐条 PASS/FAIL，失败不中断）
+npm run test:mutations   # 变异测试：把每处修复改回旧行为，确认对应用例真的会红
+npm run test:coverage    # 服务端 V8 覆盖率（默认范围覆盖低于 95% 失败；可加 --min / --verbose）
 ```
+
+服务端用例按 `await check('名称', async () => { ... })` 逐条顺序执行：一条失败不会中断后面的用例，
+最后汇总 `server tests FAILED: x/y` 并以退出码 1 结束；`TEST_VERBOSE=1` 可打印完整堆栈。
+变异脚本按**失败用例名**核对是否命中预期断言，语法错或失败的其它用例不再被算作「守住」。
 
 测试覆盖：只在第 N 步注入、同步去重、消息形状与冻结、`showPromptInChat` 两种来源、
 原批次不被改写、`reject`/`aborted` 透传、每轮配额重置、占位符渲染、
@@ -631,7 +636,8 @@ header 缺失时靠运行时归属兜底 + 注册表判不了/抛错时不误伤
 临时改回旧行为再跑一遍测试，只有对应用例变红才算守住。当前 11 处被守住、1 处是冗余兜底
 （`resetKey` 的 `inFlight` 与 `draftRef` 守卫互相覆盖，单独撤掉观察不到，组合撤掉才有反应，
 所以另有一条组合用例）、0 处漏测。服务端同理有 `test/verify-server-mutations.mjs`，把 v0.5.1
-的七处服务端修复逐个改回旧行为，外加 v0.6.0 的懒读取改造，**8/8** 被对应用例捕获。
+的七处服务端修复、v0.6.0 的懒读取改造，以及测试补强新增的配置容错/目标锚点/事件形态边界逐个改回
+旧行为，**13/13** 被对应用例按名称捕获。
 
 另有 `test/verify-subagent-real.mjs`：只读扫描本机真实会话日志（`~/.dsh/sessions/**/session.v4.jsonl.zstd`），
 用真实 header 调用插件里的 `isSubagent` 断言判定结果，避免用假数据自证。当前样本 **471 个会话**
@@ -650,10 +656,11 @@ dsh-step-pause/
 ├── lib/client.js              # 浏览器半边：插件页配置页 + 侧边栏头像→设置 的配置段
 ├── locale/{zh,en}.json        # 插件页标题与描述
 ├── icon.svg                   # 插件页图标
-├── test/index.test.mjs        # 主机离线行为测试（48 组断言）
+├── test/index.test.mjs        # 主机离线行为测试（62 条命名用例）
 ├── test/client.test.mjs       # 客户端配置页测试（17 条断言，最小 React 运行时）
+├── test/coverage.mjs          # 服务端 V8 覆盖率（零依赖，--min 阈值，默认 95）
 ├── test/verify-client-mutations.mjs  # 客户端变异测试：确认上面那些用例真的会红
-├── test/verify-server-mutations.mjs  # 服务端变异测试：v0.5.1 七处修复 + v0.6.0 懒读取，8/8 捕获
+├── test/verify-server-mutations.mjs  # 服务端变异测试：v0.5.1 + v0.6.0 + 边界用例，13/13 捕获
 ├── test/verify-subagent-real.mjs  # 用本机真实会话日志验证子智能体判定
 ├── docs/config-page.png       # 实测截图
 ├── docs/cost.md               # N 越大越省：实测证据与定价换算
